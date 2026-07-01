@@ -1,0 +1,30 @@
+{
+  "name": "drogueria-turquesa",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "next": "16.2.6",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "@supabase/supabase-js": "2.58.0",
+    "@supabase/ssr": "0.7.0",
+    "@phosphor-icons/react": "2.1.10"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "4.1.16",
+    "@tailwindcss/postcss": "4.1.16",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.2.6",
+    "@eslint/eslintrc": "3.3.1"
+  }
+}
