@@ -26,7 +26,38 @@ export async function updateSession(request: NextRequest) {
   );
 
   // No tocar: refresca el token de sesión y mantiene las cookies sincronizadas.
-  await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const { pathname } = request.nextUrl;
+  const isPublic =
+    pathname === "/login" ||
+    pathname === "/logout" ||
+    pathname.startsWith("/api/webhooks/");
+
+  if (!user && !isPublic) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/login";
+    const redirect = NextResponse.redirect(url);
+    // Preserve all cookie attributes (httpOnly, secure, sameSite, maxAge).
+    supabaseResponse.cookies.getAll().forEach((cookie) => {
+      const { name, value, ...options } = cookie;
+      redirect.cookies.set(name, value, options);
+    });
+    return redirect;
+  }
+
+  if (user && pathname === "/login") {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    const redirect = NextResponse.redirect(url);
+    supabaseResponse.cookies.getAll().forEach((cookie) => {
+      const { name, value, ...options } = cookie;
+      redirect.cookies.set(name, value, options);
+    });
+    return redirect;
+  }
 
   return supabaseResponse;
 }
