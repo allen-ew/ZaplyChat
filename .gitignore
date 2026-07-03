@@ -31,3 +31,6 @@ next-env.d.ts
 /supabase/.temp
 # Local AI runtime state
 .atl/
+
+#scripts de prueba
+/scripts
