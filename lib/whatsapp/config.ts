@@ -1,0 +1,50 @@
+import { decrypt } from "@/lib/crypto";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+export type WhatsappConfig = {
+  phoneNumberId: string;
+  wabaId: string;
+  accessToken: string;
+  appSecret: string;
+  verifyToken: string;
+};
+
+/**
+ * Lee whatsapp_config desde BD en cada llamada (sin cache indefinido) para
+ * que la rotación de credenciales desde el dashboard tenga efecto inmediato.
+ */
+export async function getWhatsappConfig(): Promise<WhatsappConfig | null> {
+  const supabase = createAdminClient();
+
+  const { data, error } = await supabase
+    .from("whatsapp_config")
+    .select(
+      "phone_number_id, waba_id, access_token_encrypted, app_secret_encrypted, verify_token"
+    )
+    .eq("id", 1)
+    .maybeSingle();
+
+  if (error || !data) {
+    return null;
+  }
+
+  try {
+    return {
+      phoneNumberId: data.phone_number_id,
+      wabaId: data.waba_id,
+      accessToken: decrypt(data.access_token_encrypted),
+      appSecret: decrypt(data.app_secret_encrypted),
+      verifyToken: data.verify_token,
+    };
+  } catch (err) {
+    // No exponer el ciphertext en el log — solo el motivo del fallo.
+    console.error(
+      JSON.stringify({
+        event: "whatsapp_config_decrypt_error",
+        error: err instanceof Error ? err.message : "unknown",
+        ts: new Date().toISOString(),
+      })
+    );
+    return null;
+  }
+}
