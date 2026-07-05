@@ -1,5 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { decrypt } from "@/lib/crypto";
-import { createAdminClient } from "@/lib/supabase/admin";
 
 export type WhatsappConfig = {
   phoneNumberId: string;
@@ -12,10 +12,14 @@ export type WhatsappConfig = {
 /**
  * Lee whatsapp_config desde BD en cada llamada (sin cache indefinido) para
  * que la rotación de credenciales desde el dashboard tenga efecto inmediato.
+ * Acepta el cliente Supabase como parámetro: el webhook pasa el admin client
+ * (sin sesión), el resume desde el dashboard pasa el cliente de sesión del
+ * staff (RLS ya permite leer whatsapp_config) — nunca cachea `service_role`
+ * fuera del webhook.
  */
-export async function getWhatsappConfig(): Promise<WhatsappConfig | null> {
-  const supabase = createAdminClient();
-
+export async function getWhatsappConfig(
+  supabase: SupabaseClient
+): Promise<WhatsappConfig | null> {
   const { data, error } = await supabase
     .from("whatsapp_config")
     .select(

@@ -1,7 +1,7 @@
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, stepCountIs, type ModelMessage } from "ai";
-import { createCatalogTools } from "@/lib/agent/tools";
-import type { createAdminClient } from "@/lib/supabase/admin";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAgentTools } from "@/lib/agent/tools";
 
 const AGENT_MODEL = "claude-haiku-4-5-20251001";
 const MAX_AGENT_STEPS = 5;
@@ -54,14 +54,36 @@ function buildSystemPrompt(config: AgentConfig, contact: AgentContact): string {
   return parts.join("\n\n");
 }
 
-function toModelMessages(history: AgentHistoryMessage[]): ModelMessage[] {
-  return history
+export type ResumeContext = {
+  productQuery: string;
+  humanResponse: string;
+};
+
+function toModelMessages(
+  history: AgentHistoryMessage[],
+  resumeContext?: ResumeContext
+): ModelMessage[] {
+  const messages = history
     .map((m) => ({
       role: m.direction === "inbound" ? "user" : "assistant",
       content: m.content ? sanitizeMessageContent(m.content) : "",
     }))
     .filter((m) => m.content) as ModelMessage[];
+
+  if (resumeContext) {
+    // Nota interna del STAFF, no del cliente — no viola la regla de no
+    // concatenar input del cliente (y no toca el system prompt).
+    const note = `[Nota interna del equipo — no proviene del cliente] Sobre "${sanitizeMessageContent(resumeContext.productQuery)}": ${sanitizeMessageContent(resumeContext.humanResponse)}. Usá este dato para responderle al cliente.`;
+    messages.push({ role: "user", content: note });
+  }
+
+  return messages;
 }
+
+export type RunAgentResult = {
+  text: string;
+  clarificationRequested: boolean;
+};
 
 export async function runAgent({
   supabase,
@@ -69,16 +91,19 @@ export async function runAgent({
   contact,
   history,
   conversationId,
+  resumeContext,
 }: {
-  supabase: ReturnType<typeof createAdminClient>;
+  supabase: SupabaseClient;
   config: AgentConfig;
   contact: AgentContact;
   history: AgentHistoryMessage[];
-  conversationId?: string;
-}): Promise<string> {
+  conversationId: string;
+  resumeContext?: ResumeContext;
+}): Promise<RunAgentResult> {
   const system = buildSystemPrompt(config, contact);
-  const messages = toModelMessages(history);
-  const tools = createCatalogTools(supabase);
+  const messages = toModelMessages(history, resumeContext);
+  const state = { clarificationRequested: false };
+  const tools = createAgentTools(supabase, conversationId, state);
 
   const result = await generateText({
     model: anthropic(AGENT_MODEL),
@@ -88,7 +113,7 @@ export async function runAgent({
     stopWhen: stepCountIs(MAX_AGENT_STEPS),
   });
 
-  if (!result.text) {
+  if (!result.text && !state.clarificationRequested) {
     console.warn(
       JSON.stringify({
         event: "agent_empty_reply",
@@ -98,5 +123,5 @@ export async function runAgent({
     );
   }
 
-  return result.text;
+  return { text: result.text, clarificationRequested: state.clarificationRequested };
 }

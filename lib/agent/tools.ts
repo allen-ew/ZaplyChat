@@ -1,6 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
-import type { createAdminClient } from "@/lib/supabase/admin";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
@@ -30,12 +30,25 @@ function resolveAvailability(
   return "in_stock";
 }
 
+export type AgentToolsState = {
+  clarificationRequested: boolean;
+};
+
 /**
- * Factory para inyectar el cliente admin (service_role, sin sesión de
- * usuario) usado en el webhook. `check_catalog` nunca devuelve la cantidad
- * exacta de unidades: solo un estado de disponibilidad (regla CLAUDE.md).
+ * Factory para inyectar el cliente Supabase (admin en el webhook, de sesión
+ * en el resume desde el dashboard — ver lib/agent/run-turn.ts) usado por las
+ * tools del agente. `check_catalog` nunca devuelve la cantidad exacta de
+ * unidades: solo un estado de disponibilidad (regla CLAUDE.md).
+ *
+ * `state` es un objeto mutable capturado por clausura: el AI SDK resuelve las
+ * tools dentro de generateText, así que es el único canal para señalizar
+ * hacia afuera que el agente debe pausar (ver request_human_clarification).
  */
-export function createCatalogTools(supabase: ReturnType<typeof createAdminClient>) {
+export function createAgentTools(
+  supabase: SupabaseClient,
+  conversationId: string,
+  state: AgentToolsState
+) {
   return {
     check_catalog: tool({
       description:
@@ -86,6 +99,41 @@ export function createCatalogTools(supabase: ReturnType<typeof createAdminClient
           }));
 
         return { matches };
+      },
+    }),
+    request_human_clarification: tool({
+      description:
+        "Pide ayuda al staff cuando el stock de un producto está por debajo del umbral configurado o el dato no es confiable. Pausa la respuesta al cliente hasta que el staff conteste desde el dashboard.",
+      inputSchema: z.object({
+        product_query: z
+          .string()
+          .describe("Qué producto o duda de stock/precio necesita confirmar el staff."),
+      }),
+      execute: async ({ product_query }) => {
+        // Insert directo protegido por human_clarification_requests_pending_idx
+        // (unique index parcial on (conversation_id) where status='pending').
+        // Si dos tool calls concurrentes intentan crear una pending para la
+        // misma conversación, la segunda choca contra el índice (23505) en
+        // vez de una carrera SELECT-then-INSERT — no hace falta el SELECT
+        // previo, Postgres es la única fuente de verdad para "ya existe".
+        const { error: insertError } = await supabase
+          .from("human_clarification_requests")
+          .insert({
+            conversation_id: conversationId,
+            product_query,
+            status: "pending",
+          });
+
+        if (insertError && insertError.code !== "23505") {
+          return { error: "No se pudo notificar al equipo. Intentá de nuevo." };
+        }
+
+        state.clarificationRequested = true;
+
+        return {
+          status: "pending",
+          note: "El equipo fue notificado y al cliente se le pidió esperar. No afirmes disponibilidad ni inventes stock.",
+        };
       },
     }),
   };

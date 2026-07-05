@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { Sidebar } from "./_components/sidebar";
+import { ClarificationNotifier } from "./_components/clarification-notifier";
 
 export default async function AppLayout({
   children,
@@ -18,6 +19,7 @@ export default async function AppLayout({
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
+      <ClarificationNotifier />
       <Sidebar userEmail={user.email ?? ""} />
       <main className="flex-1 overflow-y-auto p-8">{children}</main>
     </div>

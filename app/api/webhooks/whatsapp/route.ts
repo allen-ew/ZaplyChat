@@ -2,8 +2,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { after, type NextRequest, NextResponse } from "next/server";
 import { getWhatsappConfig } from "@/lib/whatsapp/config";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { runAgent, type AgentHistoryMessage } from "@/lib/agent";
-import { sendWhatsappText } from "@/lib/whatsapp/send";
+import { runAgentTurn } from "@/lib/agent/run-turn";
+import { log } from "@/lib/logger";
+import { extractErrorMessage } from "@/lib/utils/errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,7 +13,6 @@ const CONVERSATION_SESSION_HOURS = 8;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 60;
 const RATE_LIMIT_MAX_ENTRIES = 10_000;
-const AGENT_HISTORY_LIMIT = 20;
 
 // Rate limit en memoria por IP. Por instancia (no global en despliegues
 // multi-instancia) — aceptable para el volumen del MVP.
@@ -55,12 +55,8 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
-function log(event: string, fields: Record<string, unknown>) {
-  console.log(JSON.stringify({ event, ...fields, ts: new Date().toISOString() }));
-}
-
 export async function GET(request: NextRequest) {
-  const config = await getWhatsappConfig();
+  const config = await getWhatsappConfig(createAdminClient());
   if (!config) {
     return new NextResponse("Not configured", { status: 403 });
   }
@@ -86,7 +82,7 @@ export async function POST(request: NextRequest) {
     return new NextResponse("Too Many Requests", { status: 429 });
   }
 
-  const config = await getWhatsappConfig();
+  const config = await getWhatsappConfig(createAdminClient());
   if (!config) {
     log("webhook_not_configured", { latency_ms: Date.now() - start });
     return new NextResponse("Not configured", { status: 403 });
@@ -234,18 +230,6 @@ async function processIncomingPayload(rawBody: string) {
   }
 }
 
-// Los errores de Supabase (PostgrestError) son objetos planos
-// { message, details, hint, code }, no instancias de Error — sin este
-// fallback, `err instanceof Error` da false y el mensaje real queda
-// oculto detrás de "unknown".
-function extractErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (err && typeof err === "object" && "message" in err) {
-    return String((err as { message: unknown }).message);
-  }
-  return "unknown";
-}
-
 async function maybeReplyWithAgent({
   supabase,
   conversationId,
@@ -273,95 +257,7 @@ async function maybeReplyWithAgent({
     return;
   }
 
-  const { data: agentConfig, error: agentConfigError } = await supabase
-    .from("agent_config")
-    .select("system_prompt, tone, business_info")
-    .eq("id", 1)
-    .maybeSingle();
-
-  if (agentConfigError || !agentConfig) {
-    throw agentConfigError ?? new Error("agent_config no está configurado");
-  }
-
-  const { data: recentMessages, error: historyError } = await supabase
-    .from("messages")
-    .select("direction, content, created_at")
-    .eq("conversation_id", conversationId)
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(AGENT_HISTORY_LIMIT);
-
-  if (historyError) {
-    throw historyError;
-  }
-
-  const history: AgentHistoryMessage[] = (recentMessages ?? [])
-    .reverse()
-    .map((m) => ({ direction: m.direction as "inbound" | "outbound", content: m.content }));
-
-  const replyText = await runAgent({
-    supabase,
-    config: agentConfig,
-    contact,
-    history,
-    conversationId,
-  });
-
-  if (!replyText) return;
-
-  const whatsappConfig = await getWhatsappConfig();
-  if (!whatsappConfig) {
-    throw new Error("whatsapp_config no está disponible para enviar la respuesta");
-  }
-
-  let waMessageId: string;
-  let raw: unknown;
-
-  try {
-    const sent = await sendWhatsappText({
-      phoneNumberId: whatsappConfig.phoneNumberId,
-      accessToken: whatsappConfig.accessToken,
-      to,
-      body: replyText,
-    });
-    waMessageId = sent.waMessageId;
-    raw = sent.raw;
-  } catch (err) {
-    // TODO: eliminar antes de Fase 10 (deploy)
-    const isUnauthorized = err instanceof Error && err.message.includes("401");
-    if (process.env.NODE_ENV === "development" && isUnauthorized) {
-      waMessageId = `local_${Date.now()}`;
-      raw = null;
-      console.warn(
-        JSON.stringify({
-          event: "whatsapp_send_401_dev_fallback",
-          wa_message_id: waMessageId,
-          reply_text: replyText,
-          ts: new Date().toISOString(),
-        })
-      );
-    } else {
-      throw err;
-    }
-  }
-
-  const { error: outboundError } = await supabase.from("messages").insert({
-    conversation_id: conversationId,
-    wa_message_id: waMessageId,
-    direction: "outbound",
-    sender: "bot",
-    content: replyText,
-    raw,
-  });
-
-  if (outboundError) {
-    throw outboundError;
-  }
-
-  log("webhook_bot_replied", {
-    wa_message_id: waMessageId,
-    latency_ms: Date.now() - messageStart,
-  });
+  await runAgentTurn({ supabase, conversationId, to, contact, messageStart });
 }
 
 async function resolveConversationId(
