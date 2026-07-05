@@ -1,7 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import CatalogUpload from "./_components/catalog-upload";
-
-const DEFAULT_THRESHOLD = 5;
+import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
 
 function formatPrice(price: number): string {
   return new Intl.NumberFormat("es-CO", {
@@ -37,20 +36,11 @@ export default async function CatalogoPage() {
   const lastImport = lastImportResult.data;
   const hasLoadError = Boolean(itemsResult.error || alertsResult.error);
 
-  const globalThreshold =
-    alerts.find((a) => a.category === null)?.threshold ?? DEFAULT_THRESHOLD;
-  const thresholdByCategory = new Map(
-    alerts
-      .filter((a) => a.category !== null)
-      .map((a) => [a.category as string, a.threshold])
-  );
+  const thresholds = resolveThresholds(alerts);
 
   function isLowStock(category: string | null, stock: number | null): boolean {
     if (stock === null) return false;
-    const threshold =
-      (category ? thresholdByCategory.get(category) : undefined) ??
-      globalThreshold;
-    return stock <= threshold;
+    return stock <= thresholdFor(category, thresholds);
   }
 
   return (

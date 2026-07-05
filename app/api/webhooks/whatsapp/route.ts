@@ -2,6 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { after, type NextRequest, NextResponse } from "next/server";
 import { getWhatsappConfig } from "@/lib/whatsapp/config";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { runAgent, type AgentHistoryMessage } from "@/lib/agent";
+import { sendWhatsappText } from "@/lib/whatsapp/send";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,6 +12,7 @@ const CONVERSATION_SESSION_HOURS = 8;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 60;
 const RATE_LIMIT_MAX_ENTRIES = 10_000;
+const AGENT_HISTORY_LIMIT = 20;
 
 // Rate limit en memoria por IP. Por instancia (no global en despliegues
 // multi-instancia) — aceptable para el volumen del MVP.
@@ -173,7 +176,7 @@ async function processIncomingPayload(rawBody: string) {
           },
           { onConflict: "wa_phone" }
         )
-        .select("id")
+        .select("id, purchase_history")
         .single();
 
       if (contactError || !contact) {
@@ -182,17 +185,23 @@ async function processIncomingPayload(rawBody: string) {
 
       const conversationId = await resolveConversationId(supabase, contact.id);
 
-      const { error: messageError } = await supabase.from("messages").upsert(
-        {
-          conversation_id: conversationId,
-          wa_message_id: message.id,
-          direction: "inbound",
-          sender: "contact",
-          content: message.text?.body ?? null,
-          raw: message,
-        },
-        { onConflict: "wa_message_id", ignoreDuplicates: true }
-      );
+      // Con ignoreDuplicates, un reenvío de Meta del mismo wa_message_id
+      // devuelve [] (sin fila) — no se invoca al agente para evitar
+      // respuestas duplicadas.
+      const { data: insertedMessages, error: messageError } = await supabase
+        .from("messages")
+        .upsert(
+          {
+            conversation_id: conversationId,
+            wa_message_id: message.id,
+            direction: "inbound",
+            sender: "contact",
+            content: message.text?.body ?? null,
+            raw: message,
+          },
+          { onConflict: "wa_message_id", ignoreDuplicates: true }
+        )
+        .select("id");
 
       if (messageError) {
         throw messageError;
@@ -202,6 +211,19 @@ async function processIncomingPayload(rawBody: string) {
         wa_message_id: message.id,
         latency_ms: Date.now() - messageStart,
       });
+
+      const isNewMessage = (insertedMessages?.length ?? 0) > 0;
+      const messageText = message.text?.body;
+
+      if (isNewMessage && messageText) {
+        await maybeReplyWithAgent({
+          supabase,
+          conversationId,
+          contact,
+          to: message.from,
+          messageStart,
+        });
+      }
     } catch (err) {
       log("webhook_message_error", {
         wa_message_id: message.id,
@@ -222,6 +244,124 @@ function extractErrorMessage(err: unknown): string {
     return String((err as { message: unknown }).message);
   }
   return "unknown";
+}
+
+async function maybeReplyWithAgent({
+  supabase,
+  conversationId,
+  contact,
+  to,
+  messageStart,
+}: {
+  supabase: ReturnType<typeof createAdminClient>;
+  conversationId: string;
+  contact: { purchase_history: unknown };
+  to: string;
+  messageStart: number;
+}) {
+  const { data: conversation, error: conversationError } = await supabase
+    .from("conversations")
+    .select("bot_active")
+    .eq("id", conversationId)
+    .single();
+
+  if (conversationError) {
+    throw conversationError;
+  }
+
+  if (!conversation?.bot_active) {
+    return;
+  }
+
+  const { data: agentConfig, error: agentConfigError } = await supabase
+    .from("agent_config")
+    .select("system_prompt, tone, business_info")
+    .eq("id", 1)
+    .maybeSingle();
+
+  if (agentConfigError || !agentConfig) {
+    throw agentConfigError ?? new Error("agent_config no está configurado");
+  }
+
+  const { data: recentMessages, error: historyError } = await supabase
+    .from("messages")
+    .select("direction, content, created_at")
+    .eq("conversation_id", conversationId)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(AGENT_HISTORY_LIMIT);
+
+  if (historyError) {
+    throw historyError;
+  }
+
+  const history: AgentHistoryMessage[] = (recentMessages ?? [])
+    .reverse()
+    .map((m) => ({ direction: m.direction as "inbound" | "outbound", content: m.content }));
+
+  const replyText = await runAgent({
+    supabase,
+    config: agentConfig,
+    contact,
+    history,
+    conversationId,
+  });
+
+  if (!replyText) return;
+
+  const whatsappConfig = await getWhatsappConfig();
+  if (!whatsappConfig) {
+    throw new Error("whatsapp_config no está disponible para enviar la respuesta");
+  }
+
+  let waMessageId: string;
+  let raw: unknown;
+
+  try {
+    const sent = await sendWhatsappText({
+      phoneNumberId: whatsappConfig.phoneNumberId,
+      accessToken: whatsappConfig.accessToken,
+      to,
+      body: replyText,
+    });
+    waMessageId = sent.waMessageId;
+    raw = sent.raw;
+  } catch (err) {
+    // TODO: eliminar antes de Fase 10 (deploy)
+    const isUnauthorized = err instanceof Error && err.message.includes("401");
+    if (process.env.NODE_ENV === "development" && isUnauthorized) {
+      waMessageId = `local_${Date.now()}`;
+      raw = null;
+      console.warn(
+        JSON.stringify({
+          event: "whatsapp_send_401_dev_fallback",
+          wa_message_id: waMessageId,
+          reply_text: replyText,
+          ts: new Date().toISOString(),
+        })
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  const { error: outboundError } = await supabase.from("messages").insert({
+    conversation_id: conversationId,
+    wa_message_id: waMessageId,
+    direction: "outbound",
+    sender: "bot",
+    content: replyText,
+    raw,
+  });
+
+  if (outboundError) {
+    throw outboundError;
+  }
+
+  log("webhook_bot_replied", {
+    wa_message_id: waMessageId,
+    latency_ms: Date.now() - messageStart,
+  });
 }
 
 async function resolveConversationId(
