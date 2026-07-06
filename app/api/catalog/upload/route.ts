@@ -2,6 +2,10 @@ import * as XLSX from "xlsx";
 import { NextResponse, type NextRequest } from "next/server";
 import { parseCatalogRows } from "@/lib/catalog/parse";
 import { createClient } from "@/lib/supabase/server";
+import {
+  upsertCatalogItems,
+  insertCatalogImport,
+} from "@/lib/repositories/catalog.repository";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,9 +63,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient();
 
   if (valid.length > 0) {
-    const { error: upsertError } = await supabase
-      .from("catalog_items")
-      .upsert(valid, { onConflict: "sku" });
+    const { error: upsertError } = await upsertCatalogItems(supabase, valid);
 
     if (upsertError) {
       return NextResponse.json(
@@ -71,10 +73,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const { error: importLogError } = await supabase.from("catalog_imports").insert({
+  const { error: importLogError } = await insertCatalogImport(supabase, {
     filename: file.name,
-    imported_count: valid.length,
-    error_count: errors.length,
+    importedCount: valid.length,
+    errorCount: errors.length,
   });
 
   if (importLogError) {

@@ -1,6 +1,11 @@
 import { createClient } from "@/lib/supabase/server";
 import CatalogUpload from "./_components/catalog-upload";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
+import {
+  getCatalogItems,
+  getAlertThresholds,
+  getLatestCatalogImport,
+} from "@/lib/repositories/catalog.repository";
 
 function formatPrice(price: number): string {
   return new Intl.NumberFormat("es-CO", {
@@ -21,14 +26,9 @@ export default async function CatalogoPage() {
   const supabase = await createClient();
 
   const [itemsResult, alertsResult, lastImportResult] = await Promise.all([
-    supabase.from("catalog_items").select("*").order("name"),
-    supabase.from("catalog_alert_config").select("category, threshold"),
-    supabase
-      .from("catalog_imports")
-      .select("filename, imported_count, error_count, created_at")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
+    getCatalogItems(supabase),
+    getAlertThresholds(supabase),
+    getLatestCatalogImport(supabase),
   ]);
 
   const items = itemsResult.data ?? [];

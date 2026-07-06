@@ -1,13 +1,10 @@
 import { createClient } from "@/lib/supabase/server";
 import IntegracionesForm from "./_components/integraciones-form";
+import { getWhatsappConfigExists } from "@/lib/repositories/whatsapp-config.repository";
 
 export default async function IntegracionesPage() {
   const supabase = await createClient();
-  const { data } = await supabase
-    .from("whatsapp_config")
-    .select("id")
-    .eq("id", 1)
-    .maybeSingle();
+  const { data } = await getWhatsappConfigExists(supabase);
 
   const hasConfig = Boolean(data);
   const webhookUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/api/webhooks/whatsapp`;

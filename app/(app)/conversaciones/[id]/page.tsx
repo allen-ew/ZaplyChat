@@ -1,5 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import ClarificationPanel from "./_components/clarification-panel";
+import { getPageClarification } from "@/lib/repositories/clarifications.repository";
+import { getAgentConfigTimeout } from "@/lib/repositories/agent-config.repository";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -8,19 +10,8 @@ export default async function ConversacionDetallePage({ params }: Props) {
   const supabase = await createClient();
 
   const [clarificationResult, agentConfigResult] = await Promise.all([
-    supabase
-      .from("human_clarification_requests")
-      .select("id, product_query, created_at")
-      .eq("conversation_id", id)
-      .eq("status", "pending")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from("agent_config")
-      .select("clarification_timeout_minutes")
-      .eq("id", 1)
-      .maybeSingle(),
+    getPageClarification(supabase, id),
+    getAgentConfigTimeout(supabase),
   ]);
 
   const clarification = clarificationResult.data;

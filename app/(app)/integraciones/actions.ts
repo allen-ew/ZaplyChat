@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { encrypt } from "@/lib/crypto";
 import { createClient } from "@/lib/supabase/server";
+import { upsertWhatsappConfig } from "@/lib/repositories/whatsapp-config.repository";
 
 export type SaveWhatsappConfigState = { error?: string; success?: boolean };
 
@@ -35,14 +36,12 @@ export async function saveWhatsappConfig(
   const supabase = await createClient();
 
   try {
-    const { error } = await supabase.from("whatsapp_config").upsert({
-      id: 1,
-      phone_number_id: phoneNumberId,
-      waba_id: wabaId,
-      access_token_encrypted: accessTokenEncrypted,
-      app_secret_encrypted: appSecretEncrypted,
-      verify_token: verifyToken,
-      updated_at: new Date().toISOString(),
+    const { error } = await upsertWhatsappConfig(supabase, {
+      phoneNumberId,
+      wabaId,
+      accessTokenEncrypted,
+      appSecretEncrypted,
+      verifyToken,
     });
 
     if (error) {

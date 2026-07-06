@@ -8,6 +8,12 @@ import {
 import { getWhatsappConfig } from "@/lib/whatsapp/config";
 import { sendWhatsappText } from "@/lib/whatsapp/send";
 import { log } from "@/lib/logger";
+import { getPendingClarification } from "@/lib/repositories/clarifications.repository";
+import { getAgentConfig } from "@/lib/repositories/agent-config.repository";
+import {
+  getConversationHistory,
+  insertOutboundMessage,
+} from "@/lib/repositories/messages.repository";
 
 const AGENT_HISTORY_LIMIT = 20;
 
@@ -41,17 +47,11 @@ export async function runAgentTurn({
   // 'answered' al llegar acá (eso pasa recién si runAgentTurn termina bien,
   // para poder reintentar si falla), así que se excluye explícitamente vía
   // `resolvingClarificationId` para no auto-bloquearse.
-  let pendingQuery = supabase
-    .from("human_clarification_requests")
-    .select("id")
-    .eq("conversation_id", conversationId)
-    .eq("status", "pending");
-
-  if (resolvingClarificationId) {
-    pendingQuery = pendingQuery.neq("id", resolvingClarificationId);
-  }
-
-  const { data: pending, error: pendingError } = await pendingQuery.maybeSingle();
+  const { data: pending, error: pendingError } = await getPendingClarification(
+    supabase,
+    conversationId,
+    resolvingClarificationId
+  );
 
   if (pendingError) {
     throw pendingError;
@@ -62,18 +62,8 @@ export async function runAgentTurn({
   }
 
   const [agentConfigResult, historyResult] = await Promise.all([
-    supabase
-      .from("agent_config")
-      .select("system_prompt, tone, business_info, wait_message")
-      .eq("id", 1)
-      .maybeSingle(),
-    supabase
-      .from("messages")
-      .select("direction, content, created_at")
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(AGENT_HISTORY_LIMIT),
+    getAgentConfig(supabase),
+    getConversationHistory(supabase, conversationId, AGENT_HISTORY_LIMIT),
   ]);
 
   const { data: agentConfig, error: agentConfigError } = agentConfigResult;
@@ -138,11 +128,9 @@ export async function runAgentTurn({
     }
   }
 
-  const { error: outboundError } = await supabase.from("messages").insert({
-    conversation_id: conversationId,
-    wa_message_id: waMessageId,
-    direction: "outbound",
-    sender: "bot",
+  const { error: outboundError } = await insertOutboundMessage(supabase, {
+    conversationId,
+    waMessageId,
     content: messageToSend,
     raw,
   });

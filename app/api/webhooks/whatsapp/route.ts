@@ -5,6 +5,12 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { runAgentTurn } from "@/lib/agent/run-turn";
 import { log } from "@/lib/logger";
 import { extractErrorMessage } from "@/lib/utils/errors";
+import { upsertContact } from "@/lib/repositories/contacts.repository";
+import { upsertInboundMessage } from "@/lib/repositories/messages.repository";
+import {
+  resolveConversation,
+  getConversationBotActive,
+} from "@/lib/repositories/conversations.repository";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -163,17 +169,10 @@ async function processIncomingPayload(rawBody: string) {
     const messageStart = Date.now();
 
     try {
-      const { data: contact, error: contactError } = await supabase
-        .from("contacts")
-        .upsert(
-          {
-            wa_phone: message.from,
-            last_interaction_at: new Date().toISOString(),
-          },
-          { onConflict: "wa_phone" }
-        )
-        .select("id, purchase_history")
-        .single();
+      const { data: contact, error: contactError } = await upsertContact(
+        supabase,
+        message.from
+      );
 
       if (contactError || !contact) {
         throw contactError ?? new Error("contact upsert returned no row");
@@ -184,20 +183,15 @@ async function processIncomingPayload(rawBody: string) {
       // Con ignoreDuplicates, un reenvío de Meta del mismo wa_message_id
       // devuelve [] (sin fila) — no se invoca al agente para evitar
       // respuestas duplicadas.
-      const { data: insertedMessages, error: messageError } = await supabase
-        .from("messages")
-        .upsert(
-          {
-            conversation_id: conversationId,
-            wa_message_id: message.id,
-            direction: "inbound",
-            sender: "contact",
-            content: message.text?.body ?? null,
-            raw: message,
-          },
-          { onConflict: "wa_message_id", ignoreDuplicates: true }
-        )
-        .select("id");
+      const { data: insertedMessages, error: messageError } = await upsertInboundMessage(
+        supabase,
+        {
+          conversationId,
+          waMessageId: message.id,
+          content: message.text?.body ?? null,
+          raw: message,
+        }
+      );
 
       if (messageError) {
         throw messageError;
@@ -243,11 +237,10 @@ async function maybeReplyWithAgent({
   to: string;
   messageStart: number;
 }) {
-  const { data: conversation, error: conversationError } = await supabase
-    .from("conversations")
-    .select("bot_active")
-    .eq("id", conversationId)
-    .single();
+  const { data: conversation, error: conversationError } = await getConversationBotActive(
+    supabase,
+    conversationId
+  );
 
   if (conversationError) {
     throw conversationError;
@@ -267,10 +260,11 @@ async function resolveConversationId(
   // Resuelve la sesión de forma atómica en la BD (UPDATE + INSERT ...
   // ON CONFLICT sobre un índice único parcial) para evitar la carrera de
   // select→insert entre entregas concurrentes del webhook.
-  const { data, error } = await supabase.rpc("resolve_conversation", {
-    p_contact_id: contactId,
-    p_session_hours: CONVERSATION_SESSION_HOURS,
-  });
+  const { data, error } = await resolveConversation(
+    supabase,
+    contactId,
+    CONVERSATION_SESSION_HOURS
+  );
 
   if (error || !data) {
     throw error ?? new Error("resolve_conversation returned no id");

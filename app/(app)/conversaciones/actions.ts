@@ -4,6 +4,11 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { runAgentTurn } from "@/lib/agent/run-turn";
 import { extractErrorMessage } from "@/lib/utils/errors";
+import {
+  getClarificationById,
+  getConversationWithContact,
+  updateClarificationAnswered,
+} from "@/lib/repositories/clarifications.repository";
 
 export type RespondClarificationState = { error?: string; success?: boolean };
 
@@ -17,12 +22,10 @@ export async function respondClarification(
 
   const supabase = await createClient();
 
-  const { data: clarification, error: fetchError } = await supabase
-    .from("human_clarification_requests")
-    .select("conversation_id, product_query")
-    .eq("id", clarificationId)
-    .eq("status", "pending")
-    .single();
+  const { data: clarification, error: fetchError } = await getClarificationById(
+    supabase,
+    clarificationId
+  );
 
   if (fetchError || !clarification) {
     console.error("respondClarification: fallo al leer human_clarification_requests", {
@@ -34,11 +37,10 @@ export async function respondClarification(
     return { error: "No se pudo guardar la respuesta." };
   }
 
-  const { data: conversation, error: conversationError } = await supabase
-    .from("conversations")
-    .select("contact_id, contacts(wa_phone, purchase_history)")
-    .eq("id", clarification.conversation_id)
-    .single();
+  const { data: conversation, error: conversationError } = await getConversationWithContact(
+    supabase,
+    clarification.conversation_id
+  );
 
   // Sin tipos generados de Supabase, el embed de una FK to-one se tipa como
   // array aunque en runtime sea un solo objeto — se toma el primero.
@@ -76,14 +78,10 @@ export async function respondClarification(
     return { error: "No se pudo enviar la respuesta al cliente. Volvé a intentar." };
   }
 
-  const { error: updateError } = await supabase
-    .from("human_clarification_requests")
-    .update({
-      human_response: humanResponse,
-      status: "answered",
-      answered_at: new Date().toISOString(),
-    })
-    .eq("id", clarificationId);
+  const { error: updateError } = await updateClarificationAnswered(supabase, {
+    clarificationId,
+    humanResponse,
+  });
 
   if (updateError) {
     console.error("respondClarification: fallo al marcar la clarificación como answered", {

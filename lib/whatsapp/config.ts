@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { decrypt } from "@/lib/crypto";
+import { getWhatsappConfigRow } from "@/lib/repositories/whatsapp-config.repository";
 
 export type WhatsappConfig = {
   phoneNumberId: string;
@@ -20,13 +21,7 @@ export type WhatsappConfig = {
 export async function getWhatsappConfig(
   supabase: SupabaseClient
 ): Promise<WhatsappConfig | null> {
-  const { data, error } = await supabase
-    .from("whatsapp_config")
-    .select(
-      "phone_number_id, waba_id, access_token_encrypted, app_secret_encrypted, verify_token"
-    )
-    .eq("id", 1)
-    .maybeSingle();
+  const { data, error } = await getWhatsappConfigRow(supabase);
 
   if (error || !data) {
     return null;

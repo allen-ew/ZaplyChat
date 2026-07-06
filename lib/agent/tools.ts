@@ -2,6 +2,8 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
+import { searchCatalogItems, getAlertThresholds } from "@/lib/repositories/catalog.repository";
+import { insertClarification } from "@/lib/repositories/clarifications.repository";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
 
@@ -10,14 +12,6 @@ type CatalogMatch = {
   presentation: string | null;
   price: number;
   availability: Availability;
-};
-
-type CatalogItemRow = {
-  name: string;
-  category: string | null;
-  presentation: string | null;
-  stock: number | null;
-  price: number;
 };
 
 function resolveAvailability(
@@ -58,35 +52,19 @@ export function createAgentTools(
       }),
       execute: async ({ query }) => {
         const pattern = `%${query}%`;
-        const columns = "name, category, presentation, stock, price";
 
-        // Tres queries por columna en vez de un .or() con string interpolado:
-        // .ilike() como método del builder encodea el valor de forma segura,
-        // sin depender de escapar a mano la gramática de .or() (coma, punto,
-        // paréntesis) que permitía romper el filtro con texto libre del cliente.
-        const [byName, byGeneric, byCategory, alertsResult] = await Promise.all([
-          supabase.from("catalog_items").select(columns).ilike("name", pattern).limit(10),
-          supabase.from("catalog_items").select(columns).ilike("generic_name", pattern).limit(10),
-          supabase.from("catalog_items").select(columns).ilike("category", pattern).limit(10),
-          supabase.from("catalog_alert_config").select("category, threshold"),
+        const [searchResult, alertsResult] = await Promise.all([
+          searchCatalogItems(supabase, pattern),
+          getAlertThresholds(supabase),
         ]);
 
-        if (byName.error || byGeneric.error || byCategory.error) {
+        if (searchResult.error) {
           return { error: "No se pudo consultar el catálogo en este momento." };
-        }
-
-        const itemsByName = new Map<string, CatalogItemRow>();
-        for (const item of [
-          ...(byName.data ?? []),
-          ...(byGeneric.data ?? []),
-          ...(byCategory.data ?? []),
-        ]) {
-          itemsByName.set(item.name, item);
         }
 
         const thresholds = resolveThresholds(alertsResult.data ?? []);
 
-        const matches: CatalogMatch[] = Array.from(itemsByName.values())
+        const matches: CatalogMatch[] = searchResult.items
           .slice(0, 10)
           .map((item) => ({
             name: item.name,
@@ -116,13 +94,10 @@ export function createAgentTools(
         // misma conversación, la segunda choca contra el índice (23505) en
         // vez de una carrera SELECT-then-INSERT — no hace falta el SELECT
         // previo, Postgres es la única fuente de verdad para "ya existe".
-        const { error: insertError } = await supabase
-          .from("human_clarification_requests")
-          .insert({
-            conversation_id: conversationId,
-            product_query,
-            status: "pending",
-          });
+        const { error: insertError } = await insertClarification(supabase, {
+          conversationId,
+          productQuery: product_query,
+        });
 
         if (insertError && insertError.code !== "23505") {
           return { error: "No se pudo notificar al equipo. Intentá de nuevo." };
