@@ -5,6 +5,7 @@ export type CatalogItemRow = {
   category: string | null;
   laboratory: string | null;
   presentation: string | null;
+  barcode: string | null;
   stock: number | null;
   price: number;
   last_updated_at: string;
@@ -18,14 +19,15 @@ export type ParseResult = {
 };
 
 const HEADER_MAP: Record<string, string> = {
-  sku: "sku",
-  nombre: "name",
-  generico: "generic_name",
+  id_producto: "sku",
+  producto: "name",
+  "p. venta": "price",
+  existencias: "stock",
   categoria: "category",
-  laboratorio: "laboratory",
-  presentacion: "presentation",
-  stock: "stock",
-  precio: "price",
+  marca: "laboratory",
+  referencia: "generic_name",
+  "unidad de medida": "presentation",
+  codigo_barras: "barcode",
 };
 
 function normalizeHeader(header: string): string {
@@ -100,19 +102,21 @@ export function parseCatalogRows(rows: Record<string, unknown>[]): ParseResult {
       return;
     }
 
-    const stock = toNumberOrNull(mapped.stock);
-    if (stock === undefined) {
+    const rawStock = toNumberOrNull(mapped.stock);
+    if (rawStock === undefined) {
       errors.push({ row: rowNumber, reason: `'stock' inválido: ${String(mapped.stock)}` });
       return;
     }
-    if (stock !== null && !Number.isInteger(stock)) {
-      errors.push({ row: rowNumber, reason: "'stock' debe ser un número entero." });
-      return;
-    }
-    if (stock !== null && stock < 0) {
+    // El signo se valida sobre el valor crudo, antes de redondear: para
+    // valores en (-0.5, 0) Math.round() da -0, y "-0 < 0" es false en JS, así
+    // que chequear el signo después del redondeo dejaba pasar ese caso.
+    if (rawStock !== null && rawStock < 0) {
       errors.push({ row: rowNumber, reason: "'stock' no puede ser negativo." });
       return;
     }
+    // SheetJS devuelve Existencias como float (ej. 2.0) aunque el Excel
+    // muestre un entero — se redondea en vez de rechazar la fila.
+    const stock = rawStock === null ? null : Math.round(rawStock);
 
     itemBySku.set(sku, {
       sku,
@@ -121,6 +125,7 @@ export function parseCatalogRows(rows: Record<string, unknown>[]): ParseResult {
       category: toStringOrNull(mapped.category),
       laboratory: toStringOrNull(mapped.laboratory),
       presentation: toStringOrNull(mapped.presentation),
+      barcode: toStringOrNull(mapped.barcode),
       stock,
       price,
       last_updated_at: nowIso,

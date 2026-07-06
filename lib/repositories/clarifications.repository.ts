@@ -58,7 +58,7 @@ export async function getConversationWithContact(
 ) {
   return supabase
     .from("conversations")
-    .select("contact_id, contacts(wa_phone, purchase_history)")
+    .select("contact_id, contacts(id, wa_phone, purchase_history)")
     .eq("id", conversationId)
     .single();
 }

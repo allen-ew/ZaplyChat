@@ -233,7 +233,7 @@ async function maybeReplyWithAgent({
 }: {
   supabase: ReturnType<typeof createAdminClient>;
   conversationId: string;
-  contact: { purchase_history: unknown };
+  contact: { id: string; purchase_history: unknown };
   to: string;
   messageStart: number;
 }) {

@@ -64,8 +64,9 @@ export default function CatalogUpload() {
         <div>
           <p className="text-sm font-medium text-slate-700">Subir catálogo</p>
           <p className="mt-1 text-xs text-slate-500">
-            Archivo Excel (.xlsx o .xls) con columnas: sku, nombre, precio,
-            stock, categoria, laboratorio, presentacion, generico.
+            Archivo Excel (.xlsx o .xls) con columnas: id_producto, Producto,
+            P. Venta, Existencias, Categoria, Marca, Referencia, Unidad de
+            Medida, codigo_barras.
           </p>
         </div>
 

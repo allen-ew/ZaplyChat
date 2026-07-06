@@ -50,6 +50,15 @@ export async function getAlertThresholds(supabase: SupabaseClient) {
   return supabase.from("catalog_alert_config").select("category, threshold");
 }
 
+/**
+ * Precio real en catálogo por sku — usado para validar el total de un pedido
+ * en close_sale (lib/agent/tools.ts) en vez de confiar en el precio que
+ * devuelve el modelo en el tool call.
+ */
+export async function getCatalogItemsBySku(supabase: SupabaseClient, skus: string[]) {
+  return supabase.from("catalog_items").select("sku, price").in("sku", skus);
+}
+
 export async function upsertCatalogItems(supabase: SupabaseClient, rows: CatalogItemRow[]) {
   return supabase.from("catalog_items").upsert(rows, { onConflict: "sku" });
 }

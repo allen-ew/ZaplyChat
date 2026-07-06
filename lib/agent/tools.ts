@@ -2,12 +2,19 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
-import { searchCatalogItems, getAlertThresholds } from "@/lib/repositories/catalog.repository";
+import {
+  searchCatalogItems,
+  getAlertThresholds,
+  getCatalogItemsBySku,
+} from "@/lib/repositories/catalog.repository";
 import { insertClarification } from "@/lib/repositories/clarifications.repository";
+import { insertOrder, updateContactPurchaseHistory } from "@/lib/repositories/orders.repository";
+import { log } from "@/lib/logger";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
 
 type CatalogMatch = {
+  sku: string | null;
   name: string;
   presentation: string | null;
   price: number;
@@ -41,12 +48,13 @@ export type AgentToolsState = {
 export function createAgentTools(
   supabase: SupabaseClient,
   conversationId: string,
+  contactId: string,
   state: AgentToolsState
 ) {
   return {
     check_catalog: tool({
       description:
-        "Busca productos en el catálogo de la droguería por nombre, nombre genérico o categoría. Devuelve precio y disponibilidad (nunca la cantidad exacta de unidades en stock).",
+        "Busca productos en el catálogo de la droguería por nombre, nombre genérico o categoría. Devuelve sku, precio y disponibilidad (nunca la cantidad exacta de unidades en stock). El sku de cada resultado es obligatorio para poder cerrar la venta con close_sale.",
       inputSchema: z.object({
         query: z.string().describe("Término de búsqueda: nombre del producto, genérico o categoría."),
       }),
@@ -67,6 +75,7 @@ export function createAgentTools(
         const matches: CatalogMatch[] = searchResult.items
           .slice(0, 10)
           .map((item) => ({
+            sku: item.sku,
             name: item.name,
             presentation: item.presentation,
             price: Number(item.price),
@@ -108,6 +117,118 @@ export function createAgentTools(
         return {
           status: "pending",
           note: "El equipo fue notificado y al cliente se le pidió esperar. No afirmes disponibilidad ni inventes stock.",
+        };
+      },
+    }),
+    close_sale: tool({
+      description:
+        "Cierra una venta cuando ya se recolectaron todos los datos necesarios: productos con cantidad y precio, tipo de entrega (pickup o delivery) y, si es delivery, la dirección. Crea el pedido y actualiza el historial de compras del cliente.",
+      inputSchema: z.object({
+        items: z
+          .array(
+            z.object({
+              sku: z.string().optional(),
+              name: z.string(),
+              qty: z.number().positive(),
+              price: z.number().nonnegative(),
+            })
+          )
+          .min(1)
+          .describe("Productos a comprar, con cantidad y precio unitario (obtenido de check_catalog)."),
+        delivery_type: z.enum(["pickup", "delivery"]),
+        delivery_address: z
+          .string()
+          .optional()
+          .describe("Dirección de entrega. Requerida si delivery_type es 'delivery'."),
+      }),
+      execute: async ({ items, delivery_type, delivery_address }) => {
+        if (delivery_type === "delivery" && !delivery_address?.trim()) {
+          return {
+            error: "Falta la dirección de entrega. Pedile la dirección al cliente antes de cerrar la venta.",
+          };
+        }
+
+        // El precio nunca sale de lo que dijo el modelo en el tool call (riesgo
+        // de prompt injection o error del LLM) — se valida contra catalog_items
+        // por sku antes de calcular el total.
+        const skus = items
+          .map((item) => item.sku)
+          .filter((sku): sku is string => Boolean(sku));
+
+        if (skus.length !== items.length) {
+          return {
+            error:
+              "No se pudo verificar el precio de uno o más productos. Volvé a consultar el catálogo con check_catalog antes de cerrar la venta.",
+          };
+        }
+
+        const { data: catalogRows, error: catalogError } = await getCatalogItemsBySku(
+          supabase,
+          skus
+        );
+
+        if (catalogError) {
+          return { error: "No se pudo verificar el precio de los productos en este momento." };
+        }
+
+        const priceBySku = new Map(
+          (catalogRows ?? []).map((row) => [row.sku, Number(row.price)])
+        );
+
+        const hasMissingSku = skus.some((sku) => !priceBySku.has(sku));
+        if (hasMissingSku) {
+          return {
+            error:
+              "Uno o más productos ya no están disponibles en el catálogo. Volvé a consultar con check_catalog.",
+          };
+        }
+
+        const pricedItems = items.map((item) => ({
+          ...item,
+          price: priceBySku.get(item.sku!)!,
+        }));
+
+        const total = pricedItems.reduce((sum, item) => sum + item.qty * item.price, 0);
+
+        const { data: order, error: insertError } = await insertOrder(supabase, {
+          contactId,
+          conversationId,
+          items: pricedItems,
+          total,
+          deliveryType: delivery_type,
+          deliveryAddress: delivery_address,
+        });
+
+        if (insertError || !order) {
+          log("close_sale_order_insert_failed", {
+            conversation_id: conversationId,
+            error: insertError?.message ?? "unknown_error",
+          });
+          return { error: "No se pudo registrar el pedido. Intentá de nuevo." };
+        }
+
+        const { error: historyError } = await updateContactPurchaseHistory(supabase, contactId, {
+          order_id: order.id,
+          date: order.created_at,
+          items: pricedItems,
+          total,
+        });
+
+        if (historyError) {
+          // El pedido ya quedó creado — no revertir la venta por un fallo al
+          // actualizar el historial de fidelización, solo se loguea.
+          log("close_sale_purchase_history_update_failed", {
+            conversation_id: conversationId,
+            order_id: order.id,
+            error: historyError.message,
+          });
+        }
+
+        return {
+          status: "confirmed",
+          order_id: order.id,
+          total,
+          note: "El pedido fue registrado. Confirmale al cliente el resumen y el tipo de entrega.",
         };
       },
     }),

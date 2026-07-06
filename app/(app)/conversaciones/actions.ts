@@ -64,7 +64,7 @@ export async function respondClarification(
       supabase,
       conversationId: clarification.conversation_id,
       to: contact.wa_phone,
-      contact: { purchase_history: contact.purchase_history },
+      contact: { id: contact.id, purchase_history: contact.purchase_history },
       resumeContext: {
         productQuery: clarification.product_query,
         humanResponse,

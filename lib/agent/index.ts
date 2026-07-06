@@ -14,6 +14,7 @@ export type AgentConfig = {
 };
 
 export type AgentContact = {
+  id: string;
   purchase_history: unknown;
 };
 
@@ -103,7 +104,7 @@ export async function runAgent({
   const system = buildSystemPrompt(config, contact);
   const messages = toModelMessages(history, resumeContext);
   const state = { clarificationRequested: false };
-  const tools = createAgentTools(supabase, conversationId, state);
+  const tools = createAgentTools(supabase, conversationId, contact.id, state);
 
   const result = await generateText({
     model: anthropic(AGENT_MODEL),
