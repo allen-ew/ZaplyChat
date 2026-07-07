@@ -12,6 +12,7 @@ export type InsertOutboundMessageInput = {
   waMessageId: string;
   content: string;
   raw: unknown;
+  sender?: "bot" | "human";
 };
 
 export async function upsertInboundMessage(
@@ -56,8 +57,16 @@ export async function insertOutboundMessage(
     conversation_id: input.conversationId,
     wa_message_id: input.waMessageId,
     direction: "outbound",
-    sender: "bot",
+    sender: input.sender ?? "bot",
     content: input.content,
     raw: input.raw,
   });
+}
+
+export async function getConversationMessages(supabase: SupabaseClient, conversationId: string) {
+  return supabase
+    .from("messages")
+    .select("id, direction, sender, content, created_at")
+    .eq("conversation_id", conversationId)
+    .order("created_at", { ascending: true });
 }

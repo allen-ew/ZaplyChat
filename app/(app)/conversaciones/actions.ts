@@ -9,8 +9,16 @@ import {
   getConversationWithContact,
   updateClarificationAnswered,
 } from "@/lib/repositories/clarifications.repository";
+import {
+  getConversationDetail,
+  updateBotActive,
+} from "@/lib/repositories/conversations.repository";
+import { insertOutboundMessage } from "@/lib/repositories/messages.repository";
+import { getWhatsappConfig } from "@/lib/whatsapp/config";
+import { sendWhatsappText } from "@/lib/whatsapp/send";
 
 export type RespondClarificationState = { error?: string; success?: boolean };
+export type SendManualMessageState = { error?: string; success?: boolean };
 
 export async function respondClarification(
   clarificationId: string,
@@ -95,5 +103,129 @@ export async function respondClarification(
   }
 
   revalidatePath(`/conversaciones/${clarification.conversation_id}`);
+  return { success: true };
+}
+
+export async function setBotActive(
+  conversationId: string,
+  active: boolean
+): Promise<{ error?: string; success?: boolean }> {
+  const supabase = await createClient();
+
+  const { error } = await updateBotActive(supabase, conversationId, active);
+
+  if (error) {
+    console.error("setBotActive: fallo al actualizar bot_active", {
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+      code: error.code,
+    });
+    return { error: "No se pudo actualizar el estado del bot." };
+  }
+
+  revalidatePath(`/conversaciones/${conversationId}`);
+  revalidatePath("/conversaciones");
+  return { success: true };
+}
+
+export async function sendManualMessage(
+  conversationId: string,
+  content: string
+): Promise<SendManualMessageState> {
+  if (!content.trim()) {
+    return { error: "Escribí un mensaje." };
+  }
+
+  const supabase = await createClient();
+
+  const whatsappConfig = await getWhatsappConfig(supabase);
+  if (!whatsappConfig) {
+    return { error: "WhatsApp no está configurado." };
+  }
+
+  const { data: conversation, error: conversationError } = await getConversationDetail(
+    supabase,
+    conversationId
+  );
+
+  // Sin tipos generados de Supabase, el embed de una FK to-one se tipa como
+  // array aunque en runtime sea un solo objeto — se toma el primero.
+  const contact = Array.isArray(conversation?.contacts)
+    ? conversation.contacts[0]
+    : conversation?.contacts;
+
+  if (conversationError || !contact) {
+    console.error("sendManualMessage: fallo al leer la conversación o el contacto", {
+      message: conversationError?.message,
+    });
+    return { error: "No se pudo retomar la conversación." };
+  }
+
+  // Guarda del lado servidor: el input manual solo se muestra en la UI
+  // cuando el bot está desactivado, pero esa es una restricción de cliente.
+  // Se revalida acá para evitar mensajes manuales concurrentes con el agente
+  // si la action se invoca directamente o hay una condición de carrera.
+  if (conversation?.bot_active) {
+    return { error: "Desactivá el bot antes de escribir manualmente." };
+  }
+
+  let waMessageId: string;
+  let raw: unknown;
+
+  try {
+    const sent = await sendWhatsappText({
+      phoneNumberId: whatsappConfig.phoneNumberId,
+      accessToken: whatsappConfig.accessToken,
+      to: contact.wa_phone,
+      body: content,
+    });
+    waMessageId = sent.waMessageId;
+    raw = sent.raw;
+  } catch (err) {
+    // TODO: eliminar antes de Fase 10 (deploy)
+    const isUnauthorized = err instanceof Error && err.message.includes("401");
+    if (process.env.NODE_ENV === "development" && isUnauthorized) {
+      waMessageId = `local_${Date.now()}`;
+      raw = null;
+      console.warn(
+        JSON.stringify({
+          event: "whatsapp_send_401_dev_fallback",
+          wa_message_id: waMessageId,
+          ts: new Date().toISOString(),
+        })
+      );
+    } else {
+      console.error("sendManualMessage: fallo al enviar por WhatsApp", {
+        message: extractErrorMessage(err),
+      });
+      return { error: "No se pudo enviar el mensaje por WhatsApp." };
+    }
+  }
+
+  const { error: outboundError } = await insertOutboundMessage(supabase, {
+    conversationId,
+    waMessageId,
+    content,
+    raw,
+    sender: "human",
+  });
+
+  if (outboundError) {
+    console.error("sendManualMessage: fallo al guardar el mensaje saliente", {
+      message: outboundError.message,
+      details: outboundError.details,
+      hint: outboundError.hint,
+      code: outboundError.code,
+    });
+    return { error: "El mensaje se envió pero no se pudo guardar." };
+  }
+
+  await supabase
+    .from("conversations")
+    .update({ last_message_at: new Date().toISOString() })
+    .eq("id", conversationId);
+
+  revalidatePath(`/conversaciones/${conversationId}`);
   return { success: true };
 }
