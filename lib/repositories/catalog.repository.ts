@@ -13,37 +13,26 @@ export type CatalogSearchRow = {
 const SEARCH_COLUMNS = "sku, name, category, presentation, stock, price";
 
 /**
- * Busca por name/generic_name/category en paralelo (3 .ilike() por columna
- * en vez de un .or() con string interpolado — ver nota en lib/agent/tools.ts
- * sobre por qué se evita construir el filtro a mano) y devuelve las filas
- * dedupeadas por `sku` (identificador real del producto — `name` no es
- * unique y dos productos distintos pueden compartirlo, ej. dos presentaciones
- * de la misma droga).
+ * Búsqueda flexible en el catálogo vía RPC search_catalog (migración
+ * catalog_unaccent): una sola pasada con unaccent sobre name/generic_name/
+ * category, insensible a acentos y a las variaciones de plural/categoría del
+ * Excel (VITAMINA vs VITAMINAS). Recibe el término crudo — la función SQL arma
+ * el patrón `%query%` internamente. La función ya deduplica (una fila aparece
+ * una sola vez sin importar cuántas columnas matcheen) y limita a 10.
  */
 export async function searchCatalogItems(
   supabase: SupabaseClient,
-  pattern: string
+  query: string
 ): Promise<{ items: CatalogSearchRow[]; error: PostgrestError | null }> {
-  const [byName, byGeneric, byCategory] = await Promise.all([
-    supabase.from("catalog_items").select(SEARCH_COLUMNS).ilike("name", pattern).limit(10),
-    supabase.from("catalog_items").select(SEARCH_COLUMNS).ilike("generic_name", pattern).limit(10),
-    supabase.from("catalog_items").select(SEARCH_COLUMNS).ilike("category", pattern).limit(10),
-  ]);
+  const { data, error } = await supabase
+    .rpc("search_catalog", { query })
+    .select(SEARCH_COLUMNS);
 
-  if (byName.error || byGeneric.error || byCategory.error) {
-    return { items: [], error: byName.error ?? byGeneric.error ?? byCategory.error };
+  if (error) {
+    return { items: [], error };
   }
 
-  const itemsBySku = new Map<string, CatalogSearchRow>();
-  for (const item of [
-    ...(byName.data ?? []),
-    ...(byGeneric.data ?? []),
-    ...(byCategory.data ?? []),
-  ]) {
-    itemsBySku.set(item.sku ?? item.name, item);
-  }
-
-  return { items: Array.from(itemsBySku.values()), error: null };
+  return { items: (data as CatalogSearchRow[]) ?? [], error: null };
 }
 
 export async function getAlertThresholds(supabase: SupabaseClient) {

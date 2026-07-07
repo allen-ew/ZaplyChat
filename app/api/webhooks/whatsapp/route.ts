@@ -211,6 +211,7 @@ async function processIncomingPayload(rawBody: string) {
           conversationId,
           contact,
           to: message.from,
+          incomingMessage: messageText,
           messageStart,
         });
       }
@@ -229,12 +230,14 @@ async function maybeReplyWithAgent({
   conversationId,
   contact,
   to,
+  incomingMessage,
   messageStart,
 }: {
   supabase: ReturnType<typeof createAdminClient>;
   conversationId: string;
   contact: { id: string; purchase_history: unknown };
   to: string;
+  incomingMessage: string;
   messageStart: number;
 }) {
   const { data: conversation, error: conversationError } = await getConversationBotActive(
@@ -250,7 +253,7 @@ async function maybeReplyWithAgent({
     return;
   }
 
-  await runAgentTurn({ supabase, conversationId, to, contact, messageStart });
+  await runAgentTurn({ supabase, conversationId, to, contact, incomingMessage, messageStart });
 }
 
 async function resolveConversationId(

@@ -62,6 +62,7 @@ export type ResumeContext = {
 
 function toModelMessages(
   history: AgentHistoryMessage[],
+  incomingMessage: string,
   resumeContext?: ResumeContext
 ): ModelMessage[] {
   const messages = history
@@ -78,6 +79,15 @@ function toModelMessages(
     messages.push({ role: "user", content: note });
   }
 
+  // Marca explícita del mensaje que hay que responder AHORA (Fase 6.2):
+  // el historial ya trae este mismo contenido como último inbound, pero sin
+  // esta marca el modelo a veces respondía al tema de un mensaje anterior en
+  // vez del actual. Repetido a propósito, no es un bug.
+  messages.push({
+    role: "user",
+    content: `[CONSULTA ACTUAL]: ${sanitizeMessageContent(incomingMessage)}`,
+  });
+
   return messages;
 }
 
@@ -92,6 +102,7 @@ export async function runAgent({
   contact,
   history,
   conversationId,
+  incomingMessage,
   resumeContext,
 }: {
   supabase: SupabaseClient;
@@ -99,10 +110,11 @@ export async function runAgent({
   contact: AgentContact;
   history: AgentHistoryMessage[];
   conversationId: string;
+  incomingMessage: string;
   resumeContext?: ResumeContext;
 }): Promise<RunAgentResult> {
   const system = buildSystemPrompt(config, contact);
-  const messages = toModelMessages(history, resumeContext);
+  const messages = toModelMessages(history, incomingMessage, resumeContext);
   const state = { clarificationRequested: false };
   const tools = createAgentTools(supabase, conversationId, contact.id, state);
 

@@ -28,6 +28,7 @@ export async function runAgentTurn({
   conversationId,
   to,
   contact,
+  incomingMessage,
   resumeContext,
   messageStart,
   resolvingClarificationId,
@@ -36,6 +37,7 @@ export async function runAgentTurn({
   conversationId: string;
   to: string;
   contact: AgentContact;
+  incomingMessage: string;
   resumeContext?: ResumeContext;
   messageStart?: number;
   resolvingClarificationId?: string;
@@ -86,6 +88,7 @@ export async function runAgentTurn({
     contact,
     history,
     conversationId,
+    incomingMessage,
     resumeContext,
   });
 

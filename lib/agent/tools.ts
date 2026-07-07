@@ -59,10 +59,8 @@ export function createAgentTools(
         query: z.string().describe("Término de búsqueda: nombre del producto, genérico o categoría."),
       }),
       execute: async ({ query }) => {
-        const pattern = `%${query}%`;
-
         const [searchResult, alertsResult] = await Promise.all([
-          searchCatalogItems(supabase, pattern),
+          searchCatalogItems(supabase, query),
           getAlertThresholds(supabase),
         ]);
 

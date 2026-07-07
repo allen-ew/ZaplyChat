@@ -65,6 +65,7 @@ export async function respondClarification(
       conversationId: clarification.conversation_id,
       to: contact.wa_phone,
       contact: { id: contact.id, purchase_history: contact.purchase_history },
+      incomingMessage: `[Respuesta del staff]: ${humanResponse}`,
       resumeContext: {
         productQuery: clarification.product_query,
         humanResponse,
