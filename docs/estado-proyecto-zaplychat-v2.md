@@ -1,7 +1,7 @@
 # Estado del Proyecto ZaplyChat — Contexto para nuevo chat
 
 > Documento generado para retomar el contexto en un chat nuevo de Claude.
-> Última actualización: 06/07/2026
+> Última actualización: 08/07/2026
 
 ---
 
@@ -147,10 +147,29 @@ Campos adicionales agregados durante el desarrollo:
 - Instrucción en system prompt para búsqueda por raíz de palabra
 - `[CONSULTA ACTUAL]` al final del array messages[] para cambio de tema
 
+**Fase 8** — `/conversaciones` con burbujas, toggle bot y mensajes manuales
+- Vista de lista real con último mensaje, timestamp y badge "atención manual"
+- Burbujas diferenciadas por color: inbound (slate) / bot (sky) / staff (emerald)
+- Toggle `bot_active` por conversación con resincronización entre pestañas (useEffect)
+- Input de mensaje manual del staff (activo solo con bot OFF)
+- `sendManualMessage` actualiza `last_message_at` en `conversations`
+- Supabase Realtime en `messages` y `conversations` (migración de publicación)
+- Vista `conversation_list_items` con `security_invoker=true` y `LEFT JOIN LATERAL`
+- Filtro: `WHERE c.is_open = true OR c.bot_active = false`
+- Fix: `ArrowLeft` de `@phosphor-icons/react` en Server Component rompía build (`createContext`)
+
+**Fase 9** — Fidelización: `purchase_history`, saludo personalizado y `/clientes`
+- Saludo cálido para clientes recurrentes gateado por `history.length <= 1`
+- Tool `get_purchase_history` activada solo cuando el cliente pregunta explícitamente
+- `sanitizeMessageContent` extraída a `lib/agent/sanitize.ts` (evita ciclo de imports
+  `index.ts` → `tools.ts` → `index.ts`)
+- `/clientes` lista con teléfono, nombre, último contacto y conteo de pedidos (largo
+  de `purchase_history` en JS, sin migración)
+- `/clientes/[id]` detalle con historial completo en COP (`es-CO`)
+- `PurchaseEntry` type centralizado en `contacts.repository.ts`
+
 ### Fases pendientes
 
-**Fase 8** — `/conversaciones` con burbujas, toggle bot, mensajes manuales del staff
-**Fase 9** — Fidelización: `purchase_history`, saludo personalizado, `/clientes`
 **Fase 10** — Pulido, README, deploy en Vercel
 
 ---
@@ -186,6 +205,14 @@ app/(app)/pedidos/actions.ts               → updateOrderStatusAction
 app/(app)/catalogo/page.tsx                → vista catálogo + badge stock bajo
 app/(app)/integraciones/page.tsx           → URL webhook + form credenciales
 app/(app)/integraciones/actions.ts         → saveWhatsappConfig Server Action
+lib/agent/sanitize.ts                       → sanitizeMessageContent (extraída para evitar ciclo)
+lib/repositories/contacts.repository.ts    → listContacts, getContactDetail, PurchaseEntry
+app/(app)/conversaciones/_components/message-list.tsx
+app/(app)/conversaciones/_components/messages-realtime.tsx
+app/(app)/conversaciones/_components/bot-toggle.tsx
+app/(app)/conversaciones/_components/manual-message-input.tsx
+app/(app)/clientes/page.tsx                → lista de contactos con fidelización
+app/(app)/clientes/[id]/page.tsx           → detalle con historial de compras
 supabase/migrations/                        → 10+ migraciones aplicadas
 scripts/                                    → scripts de prueba (ignorados en .gitignore)
 ```
@@ -236,11 +263,38 @@ NEXT_PUBLIC_APP_URL=
 
 ## Pendientes documentados para Fase 10
 
+### Findings diferidos para Fase 10
+
+De Fase 7:
+- #6 MEDIUM — Duplicación de formatPrice/formatDate en /pedidos y /catalogo
+- #7 MEDIUM — OrderNotifier casi idéntico a ClarificationNotifier (código duplicado)
+- #8 MEDIUM — getOrders() sin paginar (trae toda la tabla orders)
+- #9 LOW — router.refresh() del OrderNotifier dispara en cualquier pestaña
+
+De Fase 8:
+- #3 PLAUSIBLE — Race condition TOCTOU en sendManualMessage (actions.ts:169)
+- #5 PLAUSIBLE — handleChange sin try/catch en network error (bot-toggle.tsx:20)
+- #9 PLAUSIBLE — run-turn.ts no actualiza last_message_at tras respuesta del bot
+- #10 PLAUSIBLE — update de last_message_at en sendManualMessage no loguea error
+
+De Fase 9:
+- #4 PLAUSIBLE — Cast sin validar en get_purchase_history (tools.ts:249)
+- #5 PLAUSIBLE — Cast sin validar en /clientes/[id]/page.tsx:31
+- #6 PLAUSIBLE — Sin límite de resultados en get_purchase_history (tools.ts:256)
+- #7 PLAUSIBLE — Restricción "solo si el cliente pregunta" solo en description
+- #8 PLAUSIBLE — Error de fetch indistinguible de lista vacía en /clientes
+
+### Otras tareas para Fase 10
+
 - Eliminar código marcado con `// TODO: eliminar antes de Fase 10`
 - Configurar timeout automático de clarificación (Vercel Cron)
 - Generar tipos de Supabase (`supabase gen types typescript`)
 - Verificar que no hay SKUs duplicados en BD antes de migración
 - Conectar número real de WhatsApp en Meta for Developers
+  - Nota: las pruebas end-to-end reales del webhook (mensaje real recibido →
+    agente responde por WhatsApp → guardado en BD) quedaron pendientes desde
+    Fase 5 por el mismo motivo — no hay número real conectado en dev, así que
+    no se pueden completar hasta resolver este punto.
 - Deploy en Vercel con variables de entorno de producción
 - README completo del proyecto
 - Code-review global de todo el proyecto
