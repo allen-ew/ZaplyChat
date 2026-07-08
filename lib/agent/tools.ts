@@ -8,7 +8,13 @@ import {
   getCatalogItemsBySku,
 } from "@/lib/repositories/catalog.repository";
 import { insertClarification } from "@/lib/repositories/clarifications.repository";
-import { insertOrder, updateContactPurchaseHistory } from "@/lib/repositories/orders.repository";
+import {
+  insertOrder,
+  updateContactPurchaseHistory,
+  getContactPurchaseHistory,
+} from "@/lib/repositories/orders.repository";
+import type { PurchaseEntry } from "@/lib/repositories/contacts.repository";
+import { sanitizeMessageContent } from "@/lib/agent/sanitize";
 import { log } from "@/lib/logger";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
@@ -227,6 +233,35 @@ export function createAgentTools(
           order_id: order.id,
           total,
           note: "El pedido fue registrado. Confirmale al cliente el resumen y el tipo de entrega.",
+        };
+      },
+    }),
+    get_purchase_history: tool({
+      description:
+        "Devuelve el historial de compras previas del contacto actual. Usar SOLO cuando el cliente pregunta explícitamente por sus compras anteriores (qué compró, cuándo, cuánto gastó). No usar para saludar ni para ofrecer este dato de forma espontánea.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        const { data, error } = await getContactPurchaseHistory(supabase, contactId);
+
+        if (error) {
+          return { error: "No se pudo consultar el historial de compras en este momento." };
+        }
+
+        const history = (data?.purchase_history ?? []) as PurchaseEntry[];
+
+        if (history.length === 0) {
+          return { entries: [], note: "Este contacto todavía no tiene compras registradas." };
+        }
+
+        return {
+          entries: history.map((entry) => ({
+            date: entry.date,
+            items: entry.items.map((item) => ({
+              name: sanitizeMessageContent(item.name),
+              qty: item.qty,
+            })),
+            total: entry.total,
+          })),
         };
       },
     }),

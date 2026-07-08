@@ -2,10 +2,10 @@ import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, stepCountIs, type ModelMessage } from "ai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAgentTools } from "@/lib/agent/tools";
+import { sanitizeMessageContent } from "@/lib/agent/sanitize";
 
 const AGENT_MODEL = "claude-haiku-4-5-20251001";
 const MAX_AGENT_STEPS = 5;
-const MAX_MESSAGE_LENGTH = 2000;
 
 export type AgentConfig = {
   system_prompt: string;
@@ -23,24 +23,15 @@ export type AgentHistoryMessage = {
   content: string | null;
 };
 
-// Defensa contra prompt injection: recorta longitud y quita caracteres de
-// control antes de que el contenido del cliente entre al array messages[].
-function sanitizeMessageContent(content: string): string {
-  // Quita caracteres de control (conserva espacios normales) antes de
-  // incluir el mensaje del cliente en messages[].
-  let out = "";
-  for (let i = 0; i < content.length; i++) {
-    const code = content.charCodeAt(i);
-    if (code >= 32 && code !== 127) out += content[i];
-  }
-  return out.trim().slice(0, MAX_MESSAGE_LENGTH);
-}
-
 function hasPurchaseHistory(purchaseHistory: unknown): boolean {
   return Array.isArray(purchaseHistory) && purchaseHistory.length > 0;
 }
 
-function buildSystemPrompt(config: AgentConfig, contact: AgentContact): string {
+function buildSystemPrompt(
+  config: AgentConfig,
+  contact: AgentContact,
+  isFirstTurn: boolean
+): string {
   const parts = [
     config.system_prompt,
     `Tono: ${config.tone}.`,
@@ -48,7 +39,14 @@ function buildSystemPrompt(config: AgentConfig, contact: AgentContact): string {
   ];
 
   if (hasPurchaseHistory(contact.purchase_history)) {
-    parts.push("Este contacto es un cliente recurrente con compras previas.");
+    if (isFirstTurn) {
+      parts.push(
+        "Este contacto es un cliente recurrente con compras previas. Saludalo con calidez reconociendo que ya lo conocés (por ejemplo, \"Qué gusto verte de nuevo\"), pero NUNCA enumeres ni menciones compras, productos o montos pasados de forma espontánea."
+      );
+    }
+    parts.push(
+      "Si el cliente pregunta explícitamente por su historial de compras, usá la tool get_purchase_history para responderle con datos reales en vez de inventarlos."
+    );
   }
 
   // El contenido del cliente NUNCA se concatena acá — solo va en messages[].
@@ -113,7 +111,10 @@ export async function runAgent({
   incomingMessage: string;
   resumeContext?: ResumeContext;
 }): Promise<RunAgentResult> {
-  const system = buildSystemPrompt(config, contact);
+  // El mensaje entrante ya quedó insertado en `messages` antes de llamar acá
+  // (ver webhook y actions.ts), así que `history` siempre lo incluye: el
+  // primer turno real de la conversación es length <= 1, no 0.
+  const system = buildSystemPrompt(config, contact, history.length <= 1);
   const messages = toModelMessages(history, incomingMessage, resumeContext);
   const state = { clarificationRequested: false };
   const tools = createAgentTools(supabase, conversationId, contact.id, state);
