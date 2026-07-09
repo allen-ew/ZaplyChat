@@ -22,10 +22,15 @@ export function BotToggle({ conversationId, initialActive }: Props) {
     setError(null);
     setActive(next);
     startTransition(async () => {
-      const result = await setBotActive(conversationId, next);
-      if (result.error) {
+      try {
+        const result = await setBotActive(conversationId, next);
+        if (result.error) {
+          setActive(!next);
+          setError(result.error);
+        }
+      } catch {
         setActive(!next);
-        setError(result.error);
+        setError("No se pudo actualizar el estado del bot.");
       }
     });
   }

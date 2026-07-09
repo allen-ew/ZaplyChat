@@ -1,11 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-
-export type OrderItem = {
-  sku?: string;
-  name: string;
-  qty: number;
-  price: number;
-};
+import type { OrderItem } from "@/lib/schemas/order-item";
 
 export type InsertOrderInput = {
   contactId: string;
@@ -41,7 +35,10 @@ export async function getOrders(supabase: SupabaseClient, filter: OrdersFilter =
   let query = supabase
     .from("orders")
     .select("id, items, total, delivery_type, delivery_address, status, notes, created_at, contacts(wa_phone, full_name)")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    // Límite de seguridad, no paginación real.
+    // TODO Fase 2: paginación UI real.
+    .limit(200);
 
   if (filter.status) {
     query = query.eq("status", filter.status);

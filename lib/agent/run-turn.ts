@@ -100,36 +100,14 @@ export async function runAgentTurn({
     throw new Error("whatsapp_config no está disponible para enviar la respuesta");
   }
 
-  let waMessageId: string;
-  let raw: unknown;
-
-  try {
-    const sent = await sendWhatsappText({
-      phoneNumberId: whatsappConfig.phoneNumberId,
-      accessToken: whatsappConfig.accessToken,
-      to,
-      body: messageToSend,
-    });
-    waMessageId = sent.waMessageId;
-    raw = sent.raw;
-  } catch (err) {
-    // TODO: eliminar antes de Fase 10 (deploy)
-    const isUnauthorized = err instanceof Error && err.message.includes("401");
-    if (process.env.NODE_ENV === "development" && isUnauthorized) {
-      waMessageId = `local_${Date.now()}`;
-      raw = null;
-      console.warn(
-        JSON.stringify({
-          event: "whatsapp_send_401_dev_fallback",
-          wa_message_id: waMessageId,
-          reply_text: messageToSend,
-          ts: new Date().toISOString(),
-        })
-      );
-    } else {
-      throw err;
-    }
-  }
+  const sent = await sendWhatsappText({
+    phoneNumberId: whatsappConfig.phoneNumberId,
+    accessToken: whatsappConfig.accessToken,
+    to,
+    body: messageToSend,
+  });
+  const waMessageId = sent.waMessageId;
+  const raw = sent.raw;
 
   const { error: outboundError } = await insertOutboundMessage(supabase, {
     conversationId,
@@ -140,6 +118,20 @@ export async function runAgentTurn({
 
   if (outboundError) {
     throw outboundError;
+  }
+
+  // Best-effort: si falla, no se interrumpe el turno (el mensaje ya se envió
+  // al cliente). Solo afecta el orden de la lista de conversaciones en la UI.
+  const { error: conversationUpdateError } = await supabase
+    .from("conversations")
+    .update({ last_message_at: new Date().toISOString() })
+    .eq("id", conversationId);
+
+  if (conversationUpdateError) {
+    console.error("runAgentTurn: fallo al actualizar last_message_at", {
+      conversation_id: conversationId,
+      code: conversationUpdateError.code,
+    });
   }
 
   log("agent_reply_sent", {

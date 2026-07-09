@@ -3,15 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { listConversations } from "@/lib/repositories/conversations.repository";
 import { ConversationsRealtime } from "./_components/conversations-realtime";
 import { log } from "@/lib/logger";
-
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import { formatDateTime as formatTime } from "@/lib/utils/format";
 
 function truncate(text: string | null, max: number): string {
   if (!text) return "";

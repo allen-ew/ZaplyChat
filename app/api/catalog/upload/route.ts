@@ -6,6 +6,7 @@ import {
   upsertCatalogItems,
   insertCatalogImport,
 } from "@/lib/repositories/catalog.repository";
+import { corsPreflightResponse, isValidOrigin, withCorsHeaders } from "@/lib/utils/cors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,19 @@ export const dynamic = "force-dynamic";
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = [".xlsx", ".xls"];
 
+export async function OPTIONS(request: NextRequest) {
+  return corsPreflightResponse(request);
+}
+
 export async function POST(request: NextRequest) {
+  if (!isValidOrigin(request)) {
+    return NextResponse.json({ error: "Origen no permitido." }, { status: 403 });
+  }
+
+  return withCorsHeaders(request, await handleUpload(request));
+}
+
+async function handleUpload(request: NextRequest): Promise<NextResponse> {
   const formData = await request.formData();
   const file = formData.get("file");
 

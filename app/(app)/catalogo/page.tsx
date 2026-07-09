@@ -6,21 +6,7 @@ import {
   getAlertThresholds,
   getLatestCatalogImport,
 } from "@/lib/repositories/catalog.repository";
-
-function formatPrice(price: number): string {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(price);
-}
-
-function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat("es-CO", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(iso));
-}
+import { formatCurrency, formatDateTime } from "@/lib/utils/format";
 
 export default async function CatalogoPage() {
   const supabase = await createClient();
@@ -62,7 +48,7 @@ export default async function CatalogoPage() {
 
       {lastImport && (
         <p className="text-sm text-slate-500">
-          Última carga: {formatDate(lastImport.created_at)} —{" "}
+          Última carga: {formatDateTime(lastImport.created_at)} —{" "}
           {lastImport.imported_count} producto(s)
           {lastImport.error_count > 0
             ? ` (${lastImport.error_count} con errores)`
@@ -99,7 +85,7 @@ export default async function CatalogoPage() {
                     {item.category ?? "—"}
                   </td>
                   <td className="px-4 py-3 text-slate-900">
-                    {formatPrice(Number(item.price))}
+                    {formatCurrency(Number(item.price))}
                   </td>
                   <td className="px-4 py-3">
                     <span

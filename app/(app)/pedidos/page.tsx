@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { getOrders, type OrderItem } from "@/lib/repositories/orders.repository";
+import { getOrders } from "@/lib/repositories/orders.repository";
+import type { OrderItem } from "@/lib/schemas/order-item";
 import { OrderStatusButtons } from "./_components/order-status-buttons";
 import type { OrderStatus } from "./actions";
+import { formatCurrency, formatDateTime } from "@/lib/utils/format";
 
 const STATUS_OPTIONS: { value: OrderStatus | ""; label: string }[] = [
   { value: "", label: "Todos" },
@@ -18,22 +20,6 @@ const STATUS_BADGE: Record<OrderStatus, string> = {
   completed: "bg-green-100 text-green-700",
   cancelled: "bg-slate-100 text-slate-500",
 };
-
-function formatPrice(value: number): string {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(value);
-}
-
-function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat("es-CO", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "America/Bogota",
-  }).format(new Date(iso));
-}
 
 function formatItems(items: OrderItem[]): string {
   return items.map((item) => `${item.qty}x ${item.name}`).join(", ");
@@ -153,7 +139,7 @@ export default async function PedidosPage({
 
               return (
                 <tr key={order.id}>
-                  <td className="px-4 py-3 text-slate-500">{formatDate(order.created_at)}</td>
+                  <td className="px-4 py-3 text-slate-500">{formatDateTime(order.created_at)}</td>
                   <td className="px-4 py-3 text-slate-900">
                     {contact?.full_name || contact?.wa_phone || "—"}
                   </td>
@@ -164,7 +150,7 @@ export default async function PedidosPage({
                       : "Recogida en tienda"}
                   </td>
                   <td className="px-4 py-3 text-slate-900">
-                    {formatPrice(Number(order.total))}
+                    {formatCurrency(Number(order.total))}
                   </td>
                   <td className="px-4 py-3">
                     <span
