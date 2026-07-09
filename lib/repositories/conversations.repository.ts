@@ -26,6 +26,21 @@ export async function listConversations(supabase: SupabaseClient) {
   return supabase.from("conversation_list_items").select("*");
 }
 
+export async function countConversationsSince(supabase: SupabaseClient, sinceIso: string) {
+  return supabase
+    .from("conversations")
+    .select("id", { count: "exact", head: true })
+    .gte("created_at", sinceIso);
+}
+
+export async function getRecentConversations(supabase: SupabaseClient, limit: number) {
+  return supabase
+    .from("conversation_list_items")
+    .select("*")
+    .order("last_message_at", { ascending: false })
+    .limit(limit);
+}
+
 export async function getConversationDetail(supabase: SupabaseClient, conversationId: string) {
   return supabase
     .from("conversations")

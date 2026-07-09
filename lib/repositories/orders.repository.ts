@@ -73,6 +73,23 @@ export async function updateOrderStatus(
     .select("id");
 }
 
+export async function countOrdersSince(supabase: SupabaseClient, sinceIso: string) {
+  return supabase
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .gte("created_at", sinceIso);
+}
+
+// Sin filtro de fecha a propósito: "pendientes de despacho" es un estado
+// operativo actual (cuántos hay que despachar HOY), no una métrica histórica
+// de los últimos 30 días.
+export async function countOrdersByStatus(supabase: SupabaseClient, status: string) {
+  return supabase
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .eq("status", status);
+}
+
 export async function getOrderCurrentStatus(supabase: SupabaseClient, orderId: string) {
   return supabase.from("orders").select("status").eq("id", orderId).single();
 }

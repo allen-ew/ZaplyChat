@@ -74,3 +74,16 @@ export async function getContactDetail(supabase: SupabaseClient, contactId: stri
     .eq("id", contactId)
     .single();
 }
+
+/**
+ * Usada por scripts/test-agent.ts (SCRIPT DE PRUEBA) para levantar un
+ * contacto real sin tener que armar uno nuevo a mano.
+ */
+export async function getFirstContact(supabase: SupabaseClient) {
+  return supabase
+    .from("contacts")
+    .select("id, wa_phone, purchase_history")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+}
