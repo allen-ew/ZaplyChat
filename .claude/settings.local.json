@@ -2,7 +2,9 @@
   "permissions": {
     "allow": [
       "Bash(supabase --version)",
-      "Bash(npm view *)"
+      "Bash(npm view *)",
+      "Bash(head -50 tailwind.config.ts)",
+      "Bash(head -50 tailwind.config.js)"
     ]
   }
 }
