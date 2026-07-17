@@ -91,6 +91,17 @@ toma decisiones razonables o pregúntale al usuario.
 - No introducir dependencias no listadas en el prompt sin justificación
   explícita y aprobación del usuario.
 
+## Nomenclatura de schemas, tablas y funciones
+
+- Todo identificador de base de datos (schemas, tablas, funciones, columnas)
+  se nombra en **inglés**, sin importar el idioma de las conversaciones o
+  la documentación del proyecto.
+- Los schemas por vertical de negocio siguen este patrón (establecido en
+  Fase 11): `pharmacy` (no `drogueria`), y a futuro `dentistry` (no
+  `odontologia`), `aesthetics` (no `estetica`).
+- Esto aplica desde Fase 11 en adelante — las tablas `public.*` previas
+  (`catalog_items`, `contacts`, etc.) no se renombran retroactivamente.
+
 ---
 
 # Sobre cambios de alcance

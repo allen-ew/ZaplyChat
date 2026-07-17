@@ -2,10 +2,7 @@ import * as XLSX from "xlsx";
 import { NextResponse, type NextRequest } from "next/server";
 import { parseCatalogRows } from "@/lib/catalog/parse";
 import { createClient } from "@/lib/supabase/server";
-import {
-  upsertCatalogItems,
-  insertCatalogImport,
-} from "@/lib/repositories/catalog.repository";
+import { importCatalog, insertCatalogImport } from "@/lib/repositories/catalog.repository";
 import { corsPreflightResponse, isValidOrigin, withCorsHeaders } from "@/lib/utils/cors";
 
 export const runtime = "nodejs";
@@ -76,9 +73,9 @@ async function handleUpload(request: NextRequest): Promise<NextResponse> {
   const supabase = await createClient();
 
   if (valid.length > 0) {
-    const { error: upsertError } = await upsertCatalogItems(supabase, valid);
+    const { error: importError } = await importCatalog(supabase, valid);
 
-    if (upsertError) {
+    if (importError) {
       return NextResponse.json(
         { error: "No se pudo guardar el catálogo." },
         { status: 500 }

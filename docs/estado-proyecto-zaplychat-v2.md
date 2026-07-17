@@ -298,3 +298,38 @@ De Fase 9:
 - Deploy en Vercel con variables de entorno de producción
 - README completo del proyecto
 - Code-review global de todo el proyecto
+
+---
+
+## Fase 11 — Rediseño del catálogo: modelo productos + presentaciones
+
+Reemplaza la tabla plana `catalog_items` por `pharmacy.products` +
+`pharmacy.presentations` (nuevo schema `pharmacy`, nombrado en inglés —
+convención del proyecto desde esta fase, ver CLAUDE.md). El Excel de
+Droguería Turquesa repite el mismo `id_producto` en varias filas: una fila
+base (precio real) y filas `***` (presentaciones blister/unidad/caja, con
+la cantidad entre paréntesis en el nombre, `P.Venta = 0`). El parser ahora
+agrupa por sku en vez de quedarse con la última fila (que antes perdía el
+precio real cuando la variante aparecía después de la base).
+
+- `catalog_items` **no se eliminó** — queda durante la transición.
+- `organization_id` **diferido a Fase 14** (CLAUDE.md exige preguntar antes
+  de introducirlo; no se agregó todavía).
+- `close_sale` valida el precio contra la presentación `is_base` (único
+  precio real; las `***` traen 0).
+- Verificación previa sobre el Excel real (`export (5).xlsx`, 6748 filas,
+  458 productos con presentaciones múltiples): **0 casos** de un mismo
+  producto repitiendo `unit_type` con distinta cantidad — el índice único
+  `(product_id, unit_type)` en `pharmacy.presentations` es seguro sin
+  agregar `quantity`.
+- Limitación conocida y aceptada: `import_catalog` (RPC) hace upsert sin
+  poda — si una presentación deja de aparecer en un Excel más nuevo, la
+  fila vieja queda en BD (mismo comportamiento que tenía el upsert de
+  `catalog_items`).
+
+### Paso operativo pendiente para Fase 13 (deploy)
+
+En Supabase hosted, **Settings → API → Exposed schemas → agregar
+`pharmacy`**. Sin este paso manual, `supabase.schema("pharmacy")` falla en
+producción aunque `supabase/config.toml` ya lo tenga listado (ese archivo
+solo aplica al stack local).

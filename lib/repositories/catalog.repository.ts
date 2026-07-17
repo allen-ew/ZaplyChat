@@ -1,55 +1,120 @@
 import type { SupabaseClient, PostgrestError } from "@supabase/supabase-js";
-import type { CatalogItemRow } from "@/lib/catalog/parse";
+import type { ParsedProduct } from "@/lib/catalog/parse";
 
-export type CatalogSearchRow = {
-  sku: string | null;
-  name: string;
-  category: string | null;
-  presentation: string | null;
-  stock: number | null;
+export type CatalogPresentation = {
+  unit_type: string;
+  quantity: number;
   price: number;
+  stock: number | null;
+  is_base: boolean;
 };
 
-const SEARCH_COLUMNS = "sku, name, category, presentation, stock, price";
+export type CatalogSearchProduct = {
+  product_id: string;
+  sku: string;
+  name: string;
+  generic_name: string | null;
+  category: string | null;
+  laboratory: string | null;
+  presentations: CatalogPresentation[];
+};
 
 /**
- * Búsqueda flexible en el catálogo vía RPC search_catalog (migración
- * catalog_unaccent): una sola pasada con unaccent sobre name/generic_name/
- * category, insensible a acentos y a las variaciones de plural/categoría del
- * Excel (VITAMINA vs VITAMINAS). Recibe el término crudo — la función SQL arma
- * el patrón `%query%` internamente. La función ya deduplica (una fila aparece
- * una sola vez sin importar cuántas columnas matcheen) y limita a 10.
+ * Búsqueda flexible en el catálogo vía RPC search_catalog (Fase 11: lee
+ * pharmacy.products + pharmacy.presentations, ver migración
+ * search_catalog_pharmacy). Una sola pasada con unaccent sobre name/
+ * generic_name/category, insensible a acentos y a las variaciones de
+ * plural/categoría del Excel (VITAMINA vs VITAMINAS). Cada producto trae
+ * sus presentaciones agregadas (is_base primero) en un jsonb. Limita a 10.
  */
-export async function searchCatalogItems(
+export async function searchCatalogProducts(
   supabase: SupabaseClient,
   query: string
-): Promise<{ items: CatalogSearchRow[]; error: PostgrestError | null }> {
-  const { data, error } = await supabase
-    .rpc("search_catalog", { query })
-    .select(SEARCH_COLUMNS);
+): Promise<{ items: CatalogSearchProduct[]; error: PostgrestError | null }> {
+  const { data, error } = await supabase.rpc("search_catalog", { query });
 
   if (error) {
     return { items: [], error };
   }
 
-  return { items: (data as CatalogSearchRow[]) ?? [], error: null };
+  return { items: (data as CatalogSearchProduct[]) ?? [], error: null };
 }
 
 export async function getAlertThresholds(supabase: SupabaseClient) {
   return supabase.from("catalog_alert_config").select("category, threshold");
 }
 
+export type BasePriceRow = { price: number; products: { sku: string } };
+
 /**
- * Precio real en catálogo por sku — usado para validar el total de un pedido
- * en close_sale (lib/agent/tools.ts) en vez de confiar en el precio que
- * devuelve el modelo en el tool call.
+ * Precio real por sku — el precio de la presentación is_base (las
+ * presentaciones "***" traen P.Venta = 0 en el Excel, así que el único
+ * precio confiable es el de la fila base). Usado por close_sale
+ * (lib/agent/tools.ts) para validar el total de un pedido en vez de
+ * confiar en el precio que devuelve el modelo en el tool call.
  */
-export async function getCatalogItemsBySku(supabase: SupabaseClient, skus: string[]) {
-  return supabase.from("catalog_items").select("sku, price").in("sku", skus);
+export async function getBasePriceBySku(supabase: SupabaseClient, skus: string[]) {
+  return supabase
+    .schema("pharmacy")
+    .from("presentations")
+    .select("price, products!inner(sku)")
+    .eq("is_base", true)
+    .eq("active", true)
+    .eq("products.active", true)
+    .in("products.sku", skus);
 }
 
-export async function upsertCatalogItems(supabase: SupabaseClient, rows: CatalogItemRow[]) {
-  return supabase.from("catalog_items").upsert(rows, { onConflict: "sku" });
+export type CatalogPresentationRow = {
+  id: string;
+  unit_type: string;
+  quantity: number;
+  price: number;
+  stock: number | null;
+  is_base: boolean;
+  active: boolean;
+};
+
+export type CatalogProductRow = {
+  id: string;
+  sku: string;
+  name: string;
+  generic_name: string | null;
+  category: string | null;
+  laboratory: string | null;
+  barcode: string | null;
+  active: boolean;
+  presentations: CatalogPresentationRow[];
+};
+
+/** Catálogo agrupado por producto con sus presentaciones, para /catalogo. */
+export async function getCatalogProducts(supabase: SupabaseClient) {
+  const { data, error } = await supabase
+    .schema("pharmacy")
+    .from("products")
+    .select(
+      "id, sku, name, generic_name, category, laboratory, barcode, active, presentations(id, unit_type, quantity, price, stock, is_base, active)"
+    )
+    .order("name");
+
+  return {
+    data:
+      data?.map((product) => ({
+        ...product,
+        presentations: product.presentations.filter((presentation) => presentation.active),
+      })) ?? null,
+    error,
+  };
+}
+
+/**
+ * Import atómico de productos + presentaciones (ver migración
+ * import_catalog_rpc). Es un upsert sin poda: si una presentación deja de
+ * aparecer en un Excel más nuevo, la fila vieja queda en BD — mismo
+ * comportamiento que tenía el upsert directo sobre catalog_items. No se
+ * resuelve en Fase 11.
+ */
+export async function importCatalog(supabase: SupabaseClient, products: ParsedProduct[]) {
+  return supabase.rpc("import_catalog", { payload: products });
 }
 
 export async function insertCatalogImport(
@@ -61,10 +126,6 @@ export async function insertCatalogImport(
     imported_count: input.importedCount,
     error_count: input.errorCount,
   });
-}
-
-export async function getCatalogItems(supabase: SupabaseClient) {
-  return supabase.from("catalog_items").select("*").order("name");
 }
 
 export async function getLatestCatalogImport(supabase: SupabaseClient) {

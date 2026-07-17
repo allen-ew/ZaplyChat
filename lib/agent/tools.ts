@@ -3,11 +3,13 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
 import {
-  searchCatalogItems,
+  searchCatalogProducts,
   getAlertThresholds,
-  getCatalogItemsBySku,
+  getBasePriceBySku,
+  type BasePriceRow,
 } from "@/lib/repositories/catalog.repository";
 import { insertClarification } from "@/lib/repositories/clarifications.repository";
+import { getBasePresentation } from "@/lib/utils/catalog";
 import {
   insertOrder,
   updateContactPurchaseHistory,
@@ -20,12 +22,17 @@ import { log } from "@/lib/logger";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
 
-type CatalogMatch = {
-  sku: string | null;
-  name: string;
-  presentation: string | null;
-  price: number;
+type CatalogPresentationMatch = {
+  unit_type: string;
+  quantity: number;
   availability: Availability;
+};
+
+type CatalogMatch = {
+  sku: string;
+  name: string;
+  price: number;
+  presentations: CatalogPresentationMatch[];
 };
 
 function resolveAvailability(
@@ -67,7 +74,7 @@ export function createAgentTools(
       }),
       execute: async ({ query }) => {
         const [searchResult, alertsResult] = await Promise.all([
-          searchCatalogItems(supabase, query),
+          searchCatalogProducts(supabase, query),
           getAlertThresholds(supabase),
         ]);
 
@@ -77,18 +84,23 @@ export function createAgentTools(
 
         const thresholds = resolveThresholds(alertsResult.data ?? []);
 
-        const matches: CatalogMatch[] = searchResult.items
-          .slice(0, 10)
-          .map((item) => ({
-            sku: item.sku,
-            name: item.name,
-            presentation: item.presentation,
-            price: Number(item.price),
-            availability: resolveAvailability(
-              item.stock,
-              thresholdFor(item.category, thresholds)
-            ),
-          }));
+        // El precio del producto es el de su presentación base (is_base):
+        // es la única fila con precio real, las "***" traen 0 en el Excel.
+        const matches: CatalogMatch[] = searchResult.items.slice(0, 10).map((product) => {
+          const threshold = thresholdFor(product.category, thresholds);
+          const basePresentation = getBasePresentation(product.presentations);
+
+          return {
+            sku: product.sku,
+            name: product.name,
+            price: basePresentation ? Number(basePresentation.price) : 0,
+            presentations: product.presentations.map((presentation) => ({
+              unit_type: presentation.unit_type,
+              quantity: presentation.quantity,
+              availability: resolveAvailability(presentation.stock, threshold),
+            })),
+          };
+        });
 
         return { matches };
       },
@@ -147,8 +159,9 @@ export function createAgentTools(
         }
 
         // El precio nunca sale de lo que dijo el modelo en el tool call (riesgo
-        // de prompt injection o error del LLM) — se valida contra catalog_items
-        // por sku antes de calcular el total.
+        // de prompt injection o error del LLM) — se valida contra el precio
+        // de la presentación base en pharmacy (única fila con precio real;
+        // las presentaciones "***" traen 0 en el Excel) antes de calcular el total.
         const skus = items
           .map((item) => item.sku)
           .filter((sku): sku is string => Boolean(sku));
@@ -160,7 +173,7 @@ export function createAgentTools(
           };
         }
 
-        const { data: catalogRows, error: catalogError } = await getCatalogItemsBySku(
+        const { data: presentationRows, error: catalogError } = await getBasePriceBySku(
           supabase,
           skus
         );
@@ -170,7 +183,10 @@ export function createAgentTools(
         }
 
         const priceBySku = new Map(
-          (catalogRows ?? []).map((row) => [row.sku, Number(row.price)])
+          ((presentationRows ?? []) as unknown as BasePriceRow[]).map((row) => [
+            row.products.sku,
+            Number(row.price),
+          ])
         );
 
         const hasMissingSku = skus.some((sku) => !priceBySku.has(sku));
