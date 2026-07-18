@@ -32,5 +32,8 @@ next-env.d.ts
 # Local AI runtime state
 .atl/
 
+# vercel
+.vercel/
+
 #scripts de prueba
 /scripts
