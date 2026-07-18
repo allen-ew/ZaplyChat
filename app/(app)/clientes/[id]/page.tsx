@@ -1,25 +1,15 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { getContactDetail, type PurchaseEntry } from "@/lib/repositories/contacts.repository";
+import { getContactDetail, parsePurchaseHistory } from "@/lib/repositories/contacts.repository";
 import { log } from "@/lib/logger";
+import { formatCurrency, formatDate as formatDateUtil } from "@/lib/utils/format";
+import AlertBanner from "../../_components/alert-banner";
 
 type Props = { params: Promise<{ id: string }> };
 
 function formatDate(iso: string | null): string {
   if (!iso) return "Sin fecha";
-  return new Date(iso).toLocaleString("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
-
-function formatCurrency(total: number): string {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(total);
+  return formatDateUtil(iso);
 }
 
 export default async function ClienteDetallePage({ params }: Props) {
@@ -32,7 +22,7 @@ export default async function ClienteDetallePage({ params }: Props) {
     log("contact_detail_fetch_error", { contact_id: id, message: error.message });
   }
 
-  const history = (contact?.purchase_history ?? []) as PurchaseEntry[];
+  const history = parsePurchaseHistory(contact?.purchase_history, id);
 
   return (
     <div className="space-y-6">
@@ -57,11 +47,19 @@ export default async function ClienteDetallePage({ params }: Props) {
         </p>
       </div>
 
+      {error && (
+        <AlertBanner>
+          No se pudo cargar el cliente. Intentá de nuevo o revisá tu conexión o permisos.
+        </AlertBanner>
+      )}
+
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-sm font-medium text-slate-900">Historial de compras</h2>
 
         {history.length === 0 && (
-          <p className="text-sm text-slate-500">Sin compras registradas.</p>
+          <p className="text-sm text-slate-500">
+            {error ? "No se pudo cargar el historial de compras." : "Sin compras registradas."}
+          </p>
         )}
 
         {history.length > 0 && (

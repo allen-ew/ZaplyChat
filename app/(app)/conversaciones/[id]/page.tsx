@@ -12,6 +12,7 @@ import {
 } from "@/lib/repositories/conversations.repository";
 import { getConversationMessages } from "@/lib/repositories/messages.repository";
 import { log } from "@/lib/logger";
+import type { ClarificationStatus } from "@/lib/types/clarification";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -79,9 +80,11 @@ export default async function ConversacionDetallePage({ params }: Props) {
       {clarification && (
         <ClarificationPanel
           clarificationId={clarification.id}
+          conversationId={id}
           productQuery={clarification.product_query}
           createdAt={clarification.created_at}
           timeoutMinutes={timeoutMinutes}
+          status={clarification.status as ClarificationStatus}
         />
       )}
 

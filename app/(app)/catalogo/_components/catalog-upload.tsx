@@ -66,7 +66,9 @@ export default function CatalogUpload() {
           <p className="mt-1 text-xs text-slate-500">
             Archivo Excel (.xlsx o .xls) con columnas: id_producto, Producto,
             P. Venta, Existencias, Categoria, Marca, Referencia, Unidad de
-            Medida, codigo_barras.
+            Medida, codigo_barras. Las filas &quot;***&quot; (presentaciones
+            como blister o unidad) se agrupan automáticamente bajo su
+            producto base.
           </p>
         </div>
 

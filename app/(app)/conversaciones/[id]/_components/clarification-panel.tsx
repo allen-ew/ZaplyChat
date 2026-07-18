@@ -3,15 +3,21 @@
 import { useActionState } from "react";
 import { ChatCircleDots } from "@phosphor-icons/react";
 import {
+  dismissClarification,
   respondClarification,
+  type DismissClarificationState,
   type RespondClarificationState,
 } from "../../actions";
+import type { ClarificationStatus } from "@/lib/types/clarification";
+import AlertBanner from "../../../_components/alert-banner";
 
 type Props = {
   clarificationId: string;
+  conversationId: string;
   productQuery: string;
   createdAt: string;
   timeoutMinutes: number;
+  status: ClarificationStatus;
 };
 
 async function respondAction(
@@ -29,11 +35,20 @@ function minutesSince(iso: string): number {
 
 export default function ClarificationPanel({
   clarificationId,
+  conversationId,
   productQuery,
   createdAt,
   timeoutMinutes,
+  status,
 }: Props) {
   const [state, formAction, pending] = useActionState(respondAction, {});
+  const [dismissState, dismissAction, dismissPending] = useActionState(
+    async (
+      _prevState: DismissClarificationState,
+      _formData: FormData
+    ): Promise<DismissClarificationState> => dismissClarification(clarificationId, conversationId),
+    {}
+  );
   const elapsed = minutesSince(createdAt);
   const isOverdue = elapsed >= timeoutMinutes;
 
@@ -45,6 +60,47 @@ export default function ClarificationPanel({
         </p>
       </div>
     );
+  }
+
+  if (dismissState?.success) {
+    return null;
+  }
+
+  switch (status) {
+    case "timeout":
+      return (
+        <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-4">
+          <AlertBanner>
+            Esta consulta venció — podés retomar la conversación manualmente.
+          </AlertBanner>
+
+          {dismissState?.error && <AlertBanner>{dismissState.error}</AlertBanner>}
+
+          <form action={dismissAction}>
+            <button
+              type="submit"
+              disabled={dismissPending}
+              className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-60"
+            >
+              {dismissPending ? "Descartando..." : "Descartar"}
+            </button>
+          </form>
+        </div>
+      );
+    case "answered":
+      return (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+          <p className="text-sm text-emerald-700" role="status">
+            Esta consulta ya fue respondida.
+          </p>
+        </div>
+      );
+    case "pending":
+      break;
+    default: {
+      const exhaustiveCheck: never = status;
+      throw new Error(`Estado de clarificación no manejado: ${exhaustiveCheck}`);
+    }
   }
 
   return (
@@ -72,11 +128,7 @@ export default function ClarificationPanel({
           placeholder="Ej: sí, tenemos 8 unidades disponibles"
         />
 
-        {state?.error && (
-          <p className="text-sm text-red-600" role="alert">
-            {state.error}
-          </p>
-        )}
+        {state?.error && <AlertBanner>{state.error}</AlertBanner>}
 
         <button
           type="submit"

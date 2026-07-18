@@ -2,39 +2,26 @@ import { createClient } from "@/lib/supabase/server";
 import CatalogUpload from "./_components/catalog-upload";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
 import {
-  getCatalogItems,
+  getCatalogProducts,
   getAlertThresholds,
   getLatestCatalogImport,
 } from "@/lib/repositories/catalog.repository";
-
-function formatPrice(price: number): string {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(price);
-}
-
-function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat("es-CO", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(iso));
-}
+import { formatCurrency, formatDateTime } from "@/lib/utils/format";
+import { getBasePresentation } from "@/lib/utils/catalog";
 
 export default async function CatalogoPage() {
   const supabase = await createClient();
 
-  const [itemsResult, alertsResult, lastImportResult] = await Promise.all([
-    getCatalogItems(supabase),
+  const [productsResult, alertsResult, lastImportResult] = await Promise.all([
+    getCatalogProducts(supabase),
     getAlertThresholds(supabase),
     getLatestCatalogImport(supabase),
   ]);
 
-  const items = itemsResult.data ?? [];
+  const products = productsResult.data ?? [];
   const alerts = alertsResult.data ?? [];
   const lastImport = lastImportResult.data;
-  const hasLoadError = Boolean(itemsResult.error || alertsResult.error);
+  const hasLoadError = Boolean(productsResult.error || alertsResult.error);
 
   const thresholds = resolveThresholds(alerts);
 
@@ -62,7 +49,7 @@ export default async function CatalogoPage() {
 
       {lastImport && (
         <p className="text-sm text-slate-500">
-          Última carga: {formatDate(lastImport.created_at)} —{" "}
+          Última carga: {formatDateTime(lastImport.created_at)} —{" "}
           {lastImport.imported_count} producto(s)
           {lastImport.error_count > 0
             ? ` (${lastImport.error_count} con errores)`
@@ -70,54 +57,81 @@ export default async function CatalogoPage() {
         </p>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <table className="w-full text-sm">
-          <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs font-medium uppercase text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Nombre</th>
-              <th className="px-4 py-3">Categoría</th>
-              <th className="px-4 py-3">Precio</th>
-              <th className="px-4 py-3">Stock</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {items.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
-                  {hasLoadError
-                    ? "No se pudieron cargar los productos."
-                    : "No hay productos cargados todavía."}
-                </td>
-              </tr>
-            )}
-            {items.map((item) => {
-              const lowStock = isLowStock(item.category, item.stock);
-              return (
-                <tr key={item.id}>
-                  <td className="px-4 py-3 text-slate-900">{item.name}</td>
-                  <td className="px-4 py-3 text-slate-500">
-                    {item.category ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-slate-900">
-                    {formatPrice(Number(item.price))}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={
-                        lowStock
-                          ? "rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700"
-                          : "text-slate-500"
-                      }
-                    >
-                      {item.stock ?? "—"}
-                      {lowStock ? " · stock bajo" : ""}
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <div className="space-y-3">
+        {products.length === 0 && (
+          <p className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-slate-400">
+            {hasLoadError
+              ? "No se pudieron cargar los productos."
+              : "No hay productos cargados todavía."}
+          </p>
+        )}
+
+        {products.map((product) => {
+          const basePresentation = getBasePresentation(product.presentations);
+
+          return (
+            <div
+              key={product.id}
+              className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                <div>
+                  <p className="font-medium text-slate-900">
+                    {product.name}
+                    {!product.active && (
+                      <span className="ml-2 rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600">
+                        inactivo
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {product.category ?? "Sin categoría"}
+                    {product.laboratory ? ` · ${product.laboratory}` : ""}
+                  </p>
+                </div>
+                <p className="text-sm font-medium text-slate-900">
+                  {formatCurrency(Number(basePresentation?.price ?? 0))}
+                </p>
+              </div>
+
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs font-medium uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2">Presentación</th>
+                    <th className="px-4 py-2">Cantidad</th>
+                    <th className="px-4 py-2">Stock</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {product.presentations.map((presentation) => {
+                    const lowStock = isLowStock(product.category, presentation.stock);
+                    return (
+                      <tr key={presentation.id}>
+                        <td className="px-4 py-2 text-slate-700">
+                          {presentation.unit_type}
+                          {presentation.is_base ? " (base)" : ""}
+                        </td>
+                        <td className="px-4 py-2 text-slate-500">{presentation.quantity}</td>
+                        <td className="px-4 py-2">
+                          <span
+                            className={
+                              lowStock
+                                ? "rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700"
+                                : "text-slate-500"
+                            }
+                          >
+                            {presentation.stock ?? "—"}
+                            {lowStock ? " · stock bajo" : ""}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

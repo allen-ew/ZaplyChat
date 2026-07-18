@@ -3,28 +3,36 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveThresholds, thresholdFor } from "@/lib/catalog/thresholds";
 import {
-  searchCatalogItems,
+  searchCatalogProducts,
   getAlertThresholds,
-  getCatalogItemsBySku,
+  getBasePriceBySku,
+  type BasePriceRow,
 } from "@/lib/repositories/catalog.repository";
 import { insertClarification } from "@/lib/repositories/clarifications.repository";
+import { getBasePresentation } from "@/lib/utils/catalog";
 import {
   insertOrder,
   updateContactPurchaseHistory,
   getContactPurchaseHistory,
 } from "@/lib/repositories/orders.repository";
-import type { PurchaseEntry } from "@/lib/repositories/contacts.repository";
+import { parsePurchaseHistory } from "@/lib/repositories/contacts.repository";
+import { orderItemSchema } from "@/lib/schemas/order-item";
 import { sanitizeMessageContent } from "@/lib/agent/sanitize";
 import { log } from "@/lib/logger";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
 
-type CatalogMatch = {
-  sku: string | null;
-  name: string;
-  presentation: string | null;
-  price: number;
+type CatalogPresentationMatch = {
+  unit_type: string;
+  quantity: number;
   availability: Availability;
+};
+
+type CatalogMatch = {
+  sku: string;
+  name: string;
+  price: number;
+  presentations: CatalogPresentationMatch[];
 };
 
 function resolveAvailability(
@@ -66,7 +74,7 @@ export function createAgentTools(
       }),
       execute: async ({ query }) => {
         const [searchResult, alertsResult] = await Promise.all([
-          searchCatalogItems(supabase, query),
+          searchCatalogProducts(supabase, query),
           getAlertThresholds(supabase),
         ]);
 
@@ -76,18 +84,23 @@ export function createAgentTools(
 
         const thresholds = resolveThresholds(alertsResult.data ?? []);
 
-        const matches: CatalogMatch[] = searchResult.items
-          .slice(0, 10)
-          .map((item) => ({
-            sku: item.sku,
-            name: item.name,
-            presentation: item.presentation,
-            price: Number(item.price),
-            availability: resolveAvailability(
-              item.stock,
-              thresholdFor(item.category, thresholds)
-            ),
-          }));
+        // El precio del producto es el de su presentación base (is_base):
+        // es la única fila con precio real, las "***" traen 0 en el Excel.
+        const matches: CatalogMatch[] = searchResult.items.slice(0, 10).map((product) => {
+          const threshold = thresholdFor(product.category, thresholds);
+          const basePresentation = getBasePresentation(product.presentations);
+
+          return {
+            sku: product.sku,
+            name: product.name,
+            price: basePresentation ? Number(basePresentation.price) : 0,
+            presentations: product.presentations.map((presentation) => ({
+              unit_type: presentation.unit_type,
+              quantity: presentation.quantity,
+              availability: resolveAvailability(presentation.stock, threshold),
+            })),
+          };
+        });
 
         return { matches };
       },
@@ -129,14 +142,7 @@ export function createAgentTools(
         "Cierra una venta cuando ya se recolectaron todos los datos necesarios: productos con cantidad y precio, tipo de entrega (pickup o delivery) y, si es delivery, la dirección. Crea el pedido y actualiza el historial de compras del cliente.",
       inputSchema: z.object({
         items: z
-          .array(
-            z.object({
-              sku: z.string().optional(),
-              name: z.string(),
-              qty: z.number().positive(),
-              price: z.number().nonnegative(),
-            })
-          )
+          .array(orderItemSchema)
           .min(1)
           .describe("Productos a comprar, con cantidad y precio unitario (obtenido de check_catalog)."),
         delivery_type: z.enum(["pickup", "delivery"]),
@@ -153,8 +159,9 @@ export function createAgentTools(
         }
 
         // El precio nunca sale de lo que dijo el modelo en el tool call (riesgo
-        // de prompt injection o error del LLM) — se valida contra catalog_items
-        // por sku antes de calcular el total.
+        // de prompt injection o error del LLM) — se valida contra el precio
+        // de la presentación base en pharmacy (única fila con precio real;
+        // las presentaciones "***" traen 0 en el Excel) antes de calcular el total.
         const skus = items
           .map((item) => item.sku)
           .filter((sku): sku is string => Boolean(sku));
@@ -166,7 +173,7 @@ export function createAgentTools(
           };
         }
 
-        const { data: catalogRows, error: catalogError } = await getCatalogItemsBySku(
+        const { data: presentationRows, error: catalogError } = await getBasePriceBySku(
           supabase,
           skus
         );
@@ -176,7 +183,10 @@ export function createAgentTools(
         }
 
         const priceBySku = new Map(
-          (catalogRows ?? []).map((row) => [row.sku, Number(row.price)])
+          ((presentationRows ?? []) as unknown as BasePriceRow[]).map((row) => [
+            row.products.sku,
+            Number(row.price),
+          ])
         );
 
         const hasMissingSku = skus.some((sku) => !priceBySku.has(sku));
@@ -247,7 +257,26 @@ export function createAgentTools(
           return { error: "No se pudo consultar el historial de compras en este momento." };
         }
 
-        const history = (data?.purchase_history ?? []) as PurchaseEntry[];
+        // Se acota al mismo criterio que check_catalog (slice) para no
+        // sobrecargar el contexto del modelo con historiales muy largos. El
+        // recorte va ANTES de parsePurchaseHistory (no después) para no
+        // parsear entradas que van a descartarse igual — importa el orden
+        // porque parsePurchaseHistory loguea discarded_order_ids sobre lo
+        // que recibe, así que si el historial es más largo que 15 y hay
+        // entradas corruptas fuera de ese recorte, ese log ya no las va a
+        // ver (antes sí, porque el slice corría después del parseo).
+        // Las más recientes quedan al final del jsonb (se van agregando en
+        // close_sale), así que se toman las últimas 15. Esto asume que
+        // append_purchase_history (la RPC de Postgres, ver
+        // supabase/migrations/20260706070000_append_purchase_history.sql)
+        // SIEMPRE agrega al final del array con `||` — nada en este código
+        // lo garantiza en runtime. Si ese comportamiento cambiara (ej. un
+        // backfill que hace prepend, o una función distinta que escribe el
+        // historial de otra forma), este slice devolvería las entradas más
+        // ANTIGUAS en vez de las más recientes, sin ningún error visible.
+        const rawHistory = data?.purchase_history;
+        const recentRaw = Array.isArray(rawHistory) ? rawHistory.slice(-15) : rawHistory;
+        const history = parsePurchaseHistory(recentRaw, contactId);
 
         if (history.length === 0) {
           return { entries: [], note: "Este contacto todavía no tiene compras registradas." };

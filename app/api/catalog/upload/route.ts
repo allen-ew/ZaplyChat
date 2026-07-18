@@ -2,10 +2,8 @@ import * as XLSX from "xlsx";
 import { NextResponse, type NextRequest } from "next/server";
 import { parseCatalogRows } from "@/lib/catalog/parse";
 import { createClient } from "@/lib/supabase/server";
-import {
-  upsertCatalogItems,
-  insertCatalogImport,
-} from "@/lib/repositories/catalog.repository";
+import { importCatalog, insertCatalogImport } from "@/lib/repositories/catalog.repository";
+import { corsPreflightResponse, isValidOrigin, withCorsHeaders } from "@/lib/utils/cors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +11,19 @@ export const dynamic = "force-dynamic";
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = [".xlsx", ".xls"];
 
+export async function OPTIONS(request: NextRequest) {
+  return corsPreflightResponse(request);
+}
+
 export async function POST(request: NextRequest) {
+  if (!isValidOrigin(request)) {
+    return NextResponse.json({ error: "Origen no permitido." }, { status: 403 });
+  }
+
+  return withCorsHeaders(request, await handleUpload(request));
+}
+
+async function handleUpload(request: NextRequest): Promise<NextResponse> {
   const formData = await request.formData();
   const file = formData.get("file");
 
@@ -63,9 +73,9 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient();
 
   if (valid.length > 0) {
-    const { error: upsertError } = await upsertCatalogItems(supabase, valid);
+    const { error: importError } = await importCatalog(supabase, valid);
 
-    if (upsertError) {
+    if (importError) {
       return NextResponse.json(
         { error: "No se pudo guardar el catálogo." },
         { status: 500 }

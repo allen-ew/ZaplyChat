@@ -1,3 +1,5 @@
+import { formatDateTime as formatTime } from "@/lib/utils/format";
+
 type Message = {
   id: string;
   direction: string;
@@ -5,15 +7,6 @@ type Message = {
   content: string | null;
   created_at: string;
 };
-
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 function bubbleClasses(message: Message): string {
   if (message.direction === "inbound") {

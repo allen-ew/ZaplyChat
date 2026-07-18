@@ -37,3 +37,4 @@ next-env.d.ts
 
 #scripts de prueba
 /scripts
+.vercel

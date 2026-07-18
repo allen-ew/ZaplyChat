@@ -1,11 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-
-export type OrderItem = {
-  sku?: string;
-  name: string;
-  qty: number;
-  price: number;
-};
+import type { OrderItem } from "@/lib/schemas/order-item";
 
 export type InsertOrderInput = {
   contactId: string;
@@ -41,7 +35,10 @@ export async function getOrders(supabase: SupabaseClient, filter: OrdersFilter =
   let query = supabase
     .from("orders")
     .select("id, items, total, delivery_type, delivery_address, status, notes, created_at, contacts(wa_phone, full_name)")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    // Límite de seguridad, no paginación real.
+    // TODO Fase 2: paginación UI real.
+    .limit(200);
 
   if (filter.status) {
     query = query.eq("status", filter.status);
@@ -74,6 +71,23 @@ export async function updateOrderStatus(
     .eq("id", orderId)
     .eq("status", currentStatus)
     .select("id");
+}
+
+export async function countOrdersSince(supabase: SupabaseClient, sinceIso: string) {
+  return supabase
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .gte("created_at", sinceIso);
+}
+
+// Sin filtro de fecha a propósito: "pendientes de despacho" es un estado
+// operativo actual (cuántos hay que despachar HOY), no una métrica histórica
+// de los últimos 30 días.
+export async function countOrdersByStatus(supabase: SupabaseClient, status: string) {
+  return supabase
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .eq("status", status);
 }
 
 export async function getOrderCurrentStatus(supabase: SupabaseClient, orderId: string) {

@@ -2,15 +2,12 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { listContacts } from "@/lib/repositories/contacts.repository";
 import { log } from "@/lib/logger";
+import { formatDateTime } from "@/lib/utils/format";
+import AlertBanner from "../_components/alert-banner";
 
 function formatTime(iso: string | null): string {
   if (!iso) return "Sin contacto";
-  return new Date(iso).toLocaleString("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime(iso);
 }
 
 function orderCount(purchaseHistory: unknown): number {
@@ -32,9 +29,17 @@ export default async function ClientesPage() {
         <p className="mt-1 text-sm text-slate-500">Historial de contactos y fidelización.</p>
       </div>
 
+      {error && (
+        <AlertBanner>
+          No se pudieron cargar los clientes. Intentá de nuevo o revisá tu conexión o permisos.
+        </AlertBanner>
+      )}
+
       <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
         {(contacts ?? []).length === 0 && (
-          <p className="p-4 text-sm text-slate-500">Todavía no hay clientes.</p>
+          <p className="p-4 text-sm text-slate-500">
+            {error ? "No se pudieron cargar los clientes." : "Todavía no hay clientes."}
+          </p>
         )}
 
         {(contacts ?? []).map((contact) => (
