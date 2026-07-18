@@ -31,6 +31,7 @@ type CatalogPresentationMatch = {
 type CatalogMatch = {
   sku: string;
   name: string;
+  laboratory: string | null;
   price: number;
   presentations: CatalogPresentationMatch[];
 };
@@ -68,7 +69,7 @@ export function createAgentTools(
   return {
     check_catalog: tool({
       description:
-        "Busca productos en el catálogo de la droguería por nombre, nombre genérico o categoría. Devuelve sku, precio y disponibilidad (nunca la cantidad exacta de unidades en stock). El sku de cada resultado es obligatorio para poder cerrar la venta con close_sale.",
+        "Busca productos en el catálogo por nombre, genérico o categoría. Devuelve name y laboratory (mostrables al cliente), más datos INTERNOS que NUNCA se muestran al cliente: sku (solo para cerrar la venta con close_sale), price (se revela solo cuando el cliente elige una presentación o pregunta el precio) y availability por presentación (solo para decidir entre confirmar o pedir ayuda al staff con request_human_clarification; nunca la cantidad exacta de unidades).",
       inputSchema: z.object({
         query: z.string().describe("Término de búsqueda: nombre del producto, genérico o categoría."),
       }),
@@ -93,6 +94,7 @@ export function createAgentTools(
           return {
             sku: product.sku,
             name: product.name,
+            laboratory: product.laboratory,
             price: basePresentation ? Number(basePresentation.price) : 0,
             presentations: product.presentations.map((presentation) => ({
               unit_type: presentation.unit_type,
