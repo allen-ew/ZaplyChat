@@ -12,13 +12,18 @@ import AlertBanner from "../_components/alert-banner";
 const KPI_WINDOW_DAYS = 30;
 const RECENT_CONVERSATIONS_LIMIT = 5;
 
+// Ventana móvil de N días (duración, no fecha de calendario) — no depende de
+// timezone. America/Bogota solo importa para MOSTRAR fechas (formatDateTime),
+// no para calcular este corte. Vive fuera del componente (no como una
+// expresión inline en el render) para que Date.now() no cuente como una
+// llamada impura dentro del cuerpo del Server Component.
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
 export default async function DashboardPage() {
   const supabase = await createClient();
-
-  // Ventana móvil de 30 días (duración, no fecha de calendario) — no depende
-  // de timezone. America/Bogota solo importa para MOSTRAR fechas
-  // (formatDateTime), no para calcular este corte.
-  const sinceIso = new Date(Date.now() - KPI_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const sinceIso = daysAgoIso(KPI_WINDOW_DAYS);
 
   const [conversationsResult, ordersResult, pendingOrdersResult, recentConversationsResult] =
     await Promise.all([

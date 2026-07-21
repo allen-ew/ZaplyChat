@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { Robot } from "@phosphor-icons/react";
 import { setBotActive } from "../../actions";
 
@@ -10,13 +10,20 @@ type Props = {
 };
 
 export function BotToggle({ conversationId, initialActive }: Props) {
+  // Resincroniza `active` cuando `initialActive` cambia entre renders (ej.
+  // otra pestaña tocó el toggle y el server re-fetch trajo un valor nuevo)
+  // sin desmontar el componente. Ajustar estado durante el render en vez de
+  // en un useEffect evita el render en cascada extra (patrón documentado en
+  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes).
+  const [prevInitialActive, setPrevInitialActive] = useState(initialActive);
   const [active, setActive] = useState(initialActive);
+  if (initialActive !== prevInitialActive) {
+    setPrevInitialActive(initialActive);
+    setActive(initialActive);
+  }
+
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-
-  useEffect(() => {
-    setActive(initialActive);
-  }, [initialActive]);
 
   function handleChange(next: boolean) {
     setError(null);

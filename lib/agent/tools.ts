@@ -16,25 +16,12 @@ import {
   getContactPurchaseHistory,
 } from "@/lib/repositories/orders.repository";
 import { parsePurchaseHistory } from "@/lib/repositories/contacts.repository";
-import { orderItemSchema } from "@/lib/schemas/order-item";
+import { closeSaleItemSchema } from "@/lib/schemas/order-item";
+import type { OrderItem } from "@/lib/schemas/order-item";
 import { sanitizeMessageContent } from "@/lib/agent/sanitize";
 import { log } from "@/lib/logger";
 
 type Availability = "in_stock" | "low_stock" | "out_of_stock" | "unknown";
-
-type CatalogPresentationMatch = {
-  unit_type: string;
-  quantity: number;
-  availability: Availability;
-};
-
-type CatalogMatch = {
-  sku: string;
-  name: string;
-  laboratory: string | null;
-  price: number;
-  presentations: CatalogPresentationMatch[];
-};
 
 function resolveAvailability(
   stock: number | null,
@@ -46,19 +33,57 @@ function resolveAvailability(
   return "in_stock";
 }
 
+// Capa visible: lo único que el modelo recibe de check_catalog. sku y
+// availability real NUNCA viajan en el retorno de un tool — el AI SDK vuelca
+// todo lo que devuelve `execute` al contexto del modelo, así que ocultar un
+// dato significa no incluirlo acá, no "no mostrarlo en el texto".
+type CatalogPresentationVisible = {
+  ref: string;
+  unit_type: string;
+  quantity: number;
+  // available: se puede ofrecer y confirmar sin pedir ayuda al staff.
+  // needs_confirmation: se puede ofrecer, pero close_sale la va a bloquear
+  // hasta que el staff confirme (stock bajo o no trackeado). out_of_stock se
+  // filtra antes de llegar acá — nunca se ofrece.
+  status: "available" | "needs_confirmation";
+};
+
+type CatalogMatchVisible = {
+  name: string;
+  laboratory: string | null;
+  price: number;
+  presentations: CatalogPresentationVisible[];
+};
+
+// Entrada interna por ref, guardada en el turno donde corrió check_catalog.
+// close_sale la lee en el mismo turno para resolver sku/precio y aplicar el
+// backstop de disponibilidad — el modelo nunca ve sku ni availability real.
+export type CatalogRefEntry = {
+  sku: string;
+  name: string;
+  unitType: string;
+  availability: Availability;
+};
+
 export type AgentToolsState = {
   clarificationRequested: boolean;
+  catalogRefs: Map<string, CatalogRefEntry>;
+  refCounter: number;
 };
 
 /**
  * Factory para inyectar el cliente Supabase (admin en el webhook, de sesión
  * en el resume desde el dashboard — ver lib/agent/run-turn.ts) usado por las
- * tools del agente. `check_catalog` nunca devuelve la cantidad exacta de
- * unidades: solo un estado de disponibilidad (regla CLAUDE.md).
+ * tools del agente. `check_catalog` nunca devuelve sku, precio de stock
+ * exacto ni availability real al modelo (regla CLAUDE.md): esos datos quedan
+ * en `state.catalogRefs`, indexados por un `ref` opaco que sí viaja en el
+ * resultado. `close_sale` resuelve ese `ref` en el mismo turno para obtener
+ * el sku real y aplicar el backstop de disponibilidad en código.
  *
  * `state` es un objeto mutable capturado por clausura: el AI SDK resuelve las
  * tools dentro de generateText, así que es el único canal para señalizar
- * hacia afuera que el agente debe pausar (ver request_human_clarification).
+ * hacia afuera que el agente debe pausar (ver request_human_clarification) o
+ * para pasar datos entre tools sin exponerlos al modelo (ver catalogRefs).
  */
 export function createAgentTools(
   supabase: SupabaseClient,
@@ -69,7 +94,7 @@ export function createAgentTools(
   return {
     check_catalog: tool({
       description:
-        "Busca productos en el catálogo por nombre, genérico o categoría. Devuelve name y laboratory (mostrables al cliente), más datos INTERNOS que NUNCA se muestran al cliente: sku (solo para cerrar la venta con close_sale), price (se revela solo cuando el cliente elige una presentación o pregunta el precio) y availability por presentación (solo para decidir entre confirmar o pedir ayuda al staff con request_human_clarification; nunca la cantidad exacta de unidades).",
+        "Busca productos en el catálogo por nombre, genérico o categoría. Devuelve name, laboratory y price (mostrables al cliente según el flujo consultivo) y, por presentación, un 'ref' opaco y un 'status': 'available' se puede confirmar directo, 'needs_confirmation' requiere pedir ayuda al staff con request_human_clarification antes de confirmar la venta. Usá 'ref' (no el nombre) para elegir la presentación en close_sale. Los productos sin ninguna presentación ofertable no aparecen en el resultado.",
       inputSchema: z.object({
         query: z.string().describe("Término de búsqueda: nombre del producto, genérico o categoría."),
       }),
@@ -87,29 +112,55 @@ export function createAgentTools(
 
         // El precio del producto es el de su presentación base (is_base):
         // es la única fila con precio real, las "***" traen 0 en el Excel.
-        const matches: CatalogMatch[] = searchResult.items.slice(0, 10).map((product) => {
+        const matches: CatalogMatchVisible[] = [];
+
+        for (const product of searchResult.items.slice(0, 10)) {
           const threshold = thresholdFor(product.category, thresholds);
           const basePresentation = getBasePresentation(product.presentations);
 
-          return {
-            sku: product.sku,
+          const presentations: CatalogPresentationVisible[] = [];
+
+          for (const presentation of product.presentations) {
+            const availability = resolveAvailability(presentation.stock, threshold);
+
+            // out_of_stock nunca se ofrece: ni el ref se genera, ni la
+            // presentación aparece en el resultado visible.
+            if (availability === "out_of_stock") continue;
+
+            const ref = `r${++state.refCounter}`;
+            state.catalogRefs.set(ref, {
+              sku: product.sku,
+              name: product.name,
+              unitType: presentation.unit_type,
+              availability,
+            });
+
+            presentations.push({
+              ref,
+              unit_type: presentation.unit_type,
+              quantity: presentation.quantity,
+              status: availability === "in_stock" ? "available" : "needs_confirmation",
+            });
+          }
+
+          // Sin ninguna presentación ofertable: se omite el producto entero
+          // (no tiene sentido mostrar un nombre sin nada que elegir).
+          if (presentations.length === 0) continue;
+
+          matches.push({
             name: product.name,
             laboratory: product.laboratory,
             price: basePresentation ? Number(basePresentation.price) : 0,
-            presentations: product.presentations.map((presentation) => ({
-              unit_type: presentation.unit_type,
-              quantity: presentation.quantity,
-              availability: resolveAvailability(presentation.stock, threshold),
-            })),
-          };
-        });
+            presentations,
+          });
+        }
 
         return { matches };
       },
     }),
     request_human_clarification: tool({
       description:
-        "Pide ayuda al staff cuando el stock de un producto está por debajo del umbral configurado o el dato no es confiable. Pausa la respuesta al cliente hasta que el staff conteste desde el dashboard.",
+        "Pide ayuda al staff cuando una presentación quedó en estado 'needs_confirmation' (ver check_catalog) y el cliente ya eligió esa presentación. Pausa la respuesta al cliente hasta que el staff conteste desde el dashboard. close_sale también dispara esto automáticamente si intentás cerrar una venta con una presentación que no está confirmada.",
       inputSchema: z.object({
         product_query: z
           .string()
@@ -141,12 +192,12 @@ export function createAgentTools(
     }),
     close_sale: tool({
       description:
-        "Cierra una venta cuando ya se recolectaron todos los datos necesarios: productos con cantidad y precio, tipo de entrega (pickup o delivery) y, si es delivery, la dirección. Crea el pedido y actualiza el historial de compras del cliente.",
+        "Cierra una venta cuando ya se recolectaron todos los datos necesarios: presentaciones elegidas (por 'ref', obtenido de check_catalog en este mismo turno) con cantidad, tipo de entrega (pickup o delivery) y, si es delivery, la dirección. Si alguna presentación no está confirmada, pide ayuda al staff en vez de cerrar. Crea el pedido y actualiza el historial de compras del cliente.",
       inputSchema: z.object({
         items: z
-          .array(orderItemSchema)
+          .array(closeSaleItemSchema)
           .min(1)
-          .describe("Productos a comprar, con cantidad y precio unitario (obtenido de check_catalog)."),
+          .describe("Presentaciones a comprar, referenciadas por 'ref' (de check_catalog en este turno), con cantidad."),
         delivery_type: z.enum(["pickup", "delivery"]),
         delivery_address: z
           .string()
@@ -160,20 +211,54 @@ export function createAgentTools(
           };
         }
 
+        // Cada ref viene del check_catalog de ESTE turno (state.catalogRefs no
+        // persiste entre turnos) — si falta, el modelo está citando un ref
+        // viejo o inventado y hay que forzarlo a re-consultar.
+        const resolved = items.map((item) => ({
+          item,
+          entry: state.catalogRefs.get(item.ref),
+        }));
+
+        const hasUnresolvedRef = resolved.some((r) => !r.entry);
+        if (hasUnresolvedRef) {
+          return {
+            error:
+              "No se pudo identificar uno o más productos. Volvé a consultar el catálogo con check_catalog antes de cerrar la venta.",
+          };
+        }
+
+        // Backstop de disponibilidad: si el modelo ignoró el 'needs_confirmation'
+        // de check_catalog (o el prompt cambia y deja de mencionarlo), acá se
+        // bloquea la venta igual — la regla vive en código, no solo en el prompt.
+        const needsConfirmation = resolved.some((r) => r.entry!.availability !== "in_stock");
+        if (needsConfirmation) {
+          const productQuery = resolved
+            .filter((r) => r.entry!.availability !== "in_stock")
+            .map((r) => r.entry!.name)
+            .join(", ");
+
+          const { error: insertError } = await insertClarification(supabase, {
+            conversationId,
+            productQuery,
+          });
+
+          if (insertError && insertError.code !== "23505") {
+            return { error: "No se pudo notificar al equipo. Intentá de nuevo." };
+          }
+
+          state.clarificationRequested = true;
+
+          return {
+            status: "needs_clarification",
+            note: "Uno o más productos necesitan confirmación del staff antes de cerrar la venta. El equipo fue notificado y al cliente se le pidió esperar. No confirmes la venta.",
+          };
+        }
+
         // El precio nunca sale de lo que dijo el modelo en el tool call (riesgo
         // de prompt injection o error del LLM) — se valida contra el precio
         // de la presentación base en pharmacy (única fila con precio real;
         // las presentaciones "***" traen 0 en el Excel) antes de calcular el total.
-        const skus = items
-          .map((item) => item.sku)
-          .filter((sku): sku is string => Boolean(sku));
-
-        if (skus.length !== items.length) {
-          return {
-            error:
-              "No se pudo verificar el precio de uno o más productos. Volvé a consultar el catálogo con check_catalog antes de cerrar la venta.",
-          };
-        }
+        const skus = resolved.map((r) => r.entry!.sku);
 
         const { data: presentationRows, error: catalogError } = await getBasePriceBySku(
           supabase,
@@ -199,9 +284,11 @@ export function createAgentTools(
           };
         }
 
-        const pricedItems = items.map((item) => ({
-          ...item,
-          price: priceBySku.get(item.sku!)!,
+        const pricedItems: OrderItem[] = resolved.map(({ item, entry }) => ({
+          sku: entry!.sku,
+          name: entry!.name,
+          qty: item.qty,
+          price: priceBySku.get(entry!.sku)!,
         }));
 
         const total = pricedItems.reduce((sum, item) => sum + item.qty * item.price, 0);

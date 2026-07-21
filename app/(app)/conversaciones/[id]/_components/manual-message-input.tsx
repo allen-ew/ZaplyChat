@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useState } from "react";
 import {
   sendManualMessage,
   type SendManualMessageState,
@@ -24,11 +24,17 @@ export function ManualMessageInput({ conversationId, botActive }: Props) {
   const [state, formAction, pending] = useActionState(sendAction, {});
   const [content, setContent] = useState("");
 
-  useEffect(() => {
+  // Limpia el textarea cuando useActionState produce un `state` nuevo (cada
+  // submit exitoso devuelve una referencia distinta) — ajustar estado
+  // durante el render en vez de en un useEffect evita el render en cascada
+  // extra (mismo patrón que BotToggle, ver ese archivo).
+  const [prevState, setPrevState] = useState(state);
+  if (state !== prevState) {
+    setPrevState(state);
     if (state?.success) {
       setContent("");
     }
-  }, [state]);
+  }
 
   if (botActive) {
     return (

@@ -1,7 +1,7 @@
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, stepCountIs, type ModelMessage } from "ai";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { createAgentTools } from "@/lib/agent/tools";
+import { createAgentTools, type AgentToolsState } from "@/lib/agent/tools";
 import { sanitizeMessageContent } from "@/lib/agent/sanitize";
 
 const AGENT_MODEL = "claude-haiku-4-5-20251001";
@@ -116,7 +116,11 @@ export async function runAgent({
   // primer turno real de la conversación es length <= 1, no 0.
   const system = buildSystemPrompt(config, contact, history.length <= 1);
   const messages = toModelMessages(history, incomingMessage, resumeContext);
-  const state = { clarificationRequested: false };
+  const state: AgentToolsState = {
+    clarificationRequested: false,
+    catalogRefs: new Map(),
+    refCounter: 0,
+  };
   const tools = createAgentTools(supabase, conversationId, contact.id, state);
 
   const result = await generateText({
