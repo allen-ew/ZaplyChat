@@ -31,8 +31,8 @@ El staff gestiona todo desde un **dashboard web** (Next.js).
 
 ### Lo que se dejó para Fase 2 futura (no implementar todavía)
 - Multi-sede: agregar `branches` + `branch_id` en tablas relevantes.
-- Multi-tenant SaaS: `organizations`, BD de control separada, RLS por tenant — diferido a Fase 14.
-- Multi-vertical: schemas `dentistry`, `aesthetics` — diferido a Fase 15.
+- Multi-tenant SaaS: `organizations`, BD de control separada, RLS por tenant — diferido a Fase 15.
+- Multi-vertical: schemas `dentistry`, `aesthetics` — diferido a Fase 16.
 - Búsqueda semántica: pgvector + embeddings / RAG completo.
 - Fidelización avanzada: puntos/recompensas.
 - Detección automática de idioma.
@@ -222,15 +222,22 @@ mergeado hasta Fase 12.
 
 ### Fases pendientes
 
-**Fase 13** — Deploy en producción + pruebas e2e (parcialmente hecho)
+**Fase 13** — Imágenes y audio
+- 13a: Imágenes con Claude Haiku 4.5 (sin dependencia nueva)
+- 13b: Audio con Whisper de OpenAI (dependencia nueva)
 
-**Fase 14** — Multi-tenant: `organization_id` en todas las tablas
+**Fase 14** — Pruebas e2e completas + deploy verificado (parcialmente hecho)
+- Golden path completo con WhatsApp real
+- Manejo de mensajes no-texto verificado
+- Deploy limpio en Vercel
 
-**Fase 15** — Multi-vertical: schemas `dentistry`, `aesthetics`
+**Fase 15** — Multi-tenant: `organization_id` en todas las tablas
 
-**Fase 16** — Rediseño visual del dashboard
+**Fase 16** — Multi-vertical: schemas `dentistry`, `aesthetics`
 
-**Fase 17** — Panel de onboarding de nuevos clientes
+**Fase 17** — Rediseño visual del dashboard
+
+**Fase 18** — Panel de onboarding de nuevos clientes
 
 ---
 
@@ -325,15 +332,19 @@ NEXT_PUBLIC_APP_URL=
 | Bulk insert UNNEST en import_catalog | 10s más rápido que loop fila por fila |
 | Flujo consultivo en system_prompt | Requerimiento del cliente post-MVP |
 | SKU y stock como datos internos | Nunca se revelan al cliente |
+| Refs opacos en check_catalog (Fase 12.2) | El SKU nunca llega al modelo — el AI SDK vuelca todo lo que devuelve un tool al contexto, así que ocultar un dato es no incluirlo en el retorno, no "no mostrarlo en el texto" |
+| status: "available" \| "needs_confirmation" en vez de availability enum (Fase 12.2) | El modelo nunca ve in_stock/low_stock/out_of_stock crudo — solo si puede ofrecer la presentación o necesita confirmación del staff |
+| Backstop de disponibilidad en close_sale (Fase 12.2) | La regla vive en código, no solo en el prompt: si la presentación no está in_stock, close_sale bloquea la venta y dispara clarificación aunque el modelo intente cerrarla igual |
+| Las migraciones ya no tocan agent_config.system_prompt (Fase 12.2) | El cliente lo edita desde /configuracion — evita el drift que hubo entre la migración de Fase 12 (voseo) y el prompt real en BD (neutro, editado a mano) |
 
 ---
 
 ## Próximos pasos sugeridos
 
-- Cerrar Fase 13: completar pruebas e2e reales del webhook (mensaje real
+- Cerrar Fase 14: completar pruebas e2e reales del webhook (mensaje real
   recibido → agente responde por WhatsApp → guardado en BD), pendiente desde
   Fase 5 por no haber número real conectado en dev.
 - Confirmar que el paso manual de Fase 11 (exponer schema `pharmacy` en
   Supabase hosted) se aplicó en el proyecto de producción.
-- Antes de encarar Fase 14 (multi-tenant): preguntar al usuario según lo
+- Antes de encarar Fase 15 (multi-tenant): preguntar al usuario según lo
   indicado en CLAUDE.md — no introducir `organization_id` sin confirmación.
