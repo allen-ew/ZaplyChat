@@ -1,7 +1,7 @@
 # Estado del Proyecto ZaplyChat — Contexto para nuevo chat
 
 > Documento generado para retomar el contexto en un chat nuevo de Claude.
-> Última actualización: 08/07/2026
+> Última actualización: 21/07/2026
 
 ---
 
@@ -31,14 +31,12 @@ El staff gestiona todo desde un **dashboard web** (Next.js).
 
 ### Lo que se dejó para Fase 2 futura (no implementar todavía)
 - Multi-sede: agregar `branches` + `branch_id` en tablas relevantes.
-- Multi-tenant SaaS: `organizations`, BD de control separada, RLS por tenant.
+- Multi-tenant SaaS: `organizations`, BD de control separada, RLS por tenant — diferido a Fase 14.
+- Multi-vertical: schemas `dentistry`, `aesthetics` — diferido a Fase 15.
 - Búsqueda semántica: pgvector + embeddings / RAG completo.
 - Fidelización avanzada: puntos/recompensas.
 - Detección automática de idioma.
 - Sanitización de nombres de productos con prefijos raros (***2, +, etc.)
-- Timeout automático de clarificación (pg_cron / Vercel Cron) — diferido a Fase 10.
-- Tipos generados de Supabase (`supabase gen types typescript`) — diferido a Fase 10.
-- Paginación de `getOrders()` — diferido a Fase 9.
 
 ### Stack tecnológico (pinneado, no cambiar sin justificación)
 - Next.js **16.2.6** (App Router, TypeScript strict)
@@ -51,7 +49,7 @@ El staff gestiona todo desde un **dashboard web** (Next.js).
 - SheetJS (`xlsx@0.20.3` desde CDN oficial — no npm por CVEs)
 - Deploy en Vercel
 
-### Modelo de datos (10 tablas + extras, todas con RLS)
+### Modelo de datos (schema `public`, 10 tablas + extras, todas con RLS)
 ```
 staff, whatsapp_config (fila única), agent_config (fila única),
 catalog_items, catalog_alert_config, catalog_imports,
@@ -59,14 +57,25 @@ contacts, conversations, messages, orders,
 human_clarification_requests
 ```
 
+### Modelo de datos (schema `pharmacy`, desde Fase 11, con RLS)
+```
+pharmacy.products       → producto (sku, name, generic_name, category, laboratory, barcode)
+pharmacy.presentations  → presentaciones del producto (unit_type, quantity, price, stock, is_base)
+```
+Nombre del schema en inglés — convención establecida en Fase 11 para
+schemas por vertical de negocio (documentado en CLAUDE.md). `catalog_items`
+se mantiene en paralelo durante la transición, no se eliminó.
+
 Campos adicionales agregados durante el desarrollo:
 - `conversations.is_open` (boolean) — para índice único parcial de sesión activa
 - `catalog_items.barcode` (text) — código de barras del Excel real
 
-### Funciones SQL relevantes (schema public, accesibles via RPC)
+### Funciones SQL relevantes (accesibles via RPC)
 - `public.resolve_conversation(contact_id, session_hours)` — crea/reutiliza conversación con ventana de 8h. Solo ejecutable por `service_role`.
-- `public.search_catalog(query)` — búsqueda con `unaccent` en name/generic_name/category. `security invoker` — RLS del caller aplica.
+- `public.search_catalog(query)` — reescrita en Fase 11 para leer `pharmacy.products` + `pharmacy.presentations` (antes leía `catalog_items`). Devuelve las presentaciones agregadas en un jsonb (`is_base` primero). `security invoker` — RLS del caller aplica.
+- `public.import_catalog(payload jsonb)` — reescrita en Fase 11: bulk upsert vía `jsonb_array_elements` + `INSERT ... SELECT` en vez de loop plpgsql fila por fila (~10s más rápido sobre el catálogo real). Devuelve `(imported_products, imported_presentations)`.
 - `public.append_purchase_history(contact_id, entry)` — UPDATE atómico de jsonb. Ejecutable por `authenticated` + `service_role` con chequeo interno `is_staff() OR role = 'service_role'`.
+- `public.timeout_stale_clarifications()` — marca `human_clarification_requests` pendientes como `timeout` pasado `agent_config.clarification_timeout_minutes`. `SECURITY DEFINER`, invocada solo por `pg_cron` cada minuto (`EXECUTE` revocado de `public`).
 
 ### Seguridad
 - Tokens de WhatsApp cifrados con AES-256-GCM (`lib/crypto.ts`).
@@ -75,20 +84,21 @@ Campos adicionales agregados durante el desarrollo:
 - Idempotencia por `wa_message_id` (`ON CONFLICT DO NOTHING`).
 - Logs: nunca incluir contenido de mensajes ni tokens — solo IDs y latencias.
 - Rate limiting por IP en el webhook (Map en memoria, `x-real-ip` primero).
+- SKU y estado de stock: datos internos, nunca se revelan al cliente (regla reforzada en Fase 12).
 
 ### Patrones establecidos
 - **Repository Pattern**: todas las queries en `lib/repositories/` — nunca queries inline.
 - **Logger compartido**: `lib/logger.ts` — todos los logs estructurados pasan por aquí.
 - **Error handling**: `lib/utils/errors.ts` con `extractErrorMessage()`.
 - **Contexto del agente**: el mensaje actual se marca como `[CONSULTA ACTUAL]: ...` al final del array `messages[]` para que el agente sepa qué responder.
-- **TODO pattern**: código de desarrollo marcado con `// TODO: eliminar antes de Fase 10`.
 
 ---
 
 ## Estado actual del proyecto
 
 ### Rama activa
-`SP_30062026` — todas las fases commiteadas aquí. Merges semanales a `master`.
+`SP_17072026` — todas las fases commiteadas aquí. `master` ya tiene todo
+mergeado hasta Fase 12.
 
 ### Fases completadas ✅
 
@@ -168,9 +178,59 @@ Campos adicionales agregados durante el desarrollo:
 - `/clientes/[id]` detalle con historial completo en COP (`es-CO`)
 - `PurchaseEntry` type centralizado en `contacts.repository.ts`
 
+**Fase 10** — Pulido, timeout de clarificación, tipos y deploy
+- Timeout automático de clarificación implementado con `pg_cron`
+  (`public.timeout_stale_clarifications()`, corre cada minuto)
+- Código de desarrollo marcado con `// TODO: eliminar antes de Fase 10` limpiado
+- `agent_config.clarification_timeout_minutes` conectado a un disparador real
+  (antes se mostraba en el dashboard pero nada lo ejecutaba)
+- Deploy en Vercel con variables de entorno de producción
+- README completo del proyecto
+- Code-review global de todo el proyecto, con findings resueltos:
+  - Duplicación de `formatPrice`/`formatDate` en `/pedidos` y `/catalogo` → centralizado en `lib/utils/format.ts`
+  - `OrderNotifier` casi idéntico a `ClarificationNotifier` → deduplicado
+  - `getOrders()` sin paginar → paginación agregada
+  - Race condition TOCTOU en `sendManualMessage` → guard server-side reforzado
+  - Casts sin validar en `get_purchase_history` y `/clientes/[id]` → validados con Zod (`lib/schemas/order-item.ts`)
+  - Sin límite de resultados en `get_purchase_history` → acotado a las últimas 15 entradas
+
+**Fase 11** — Rediseño del catálogo: modelo productos + presentaciones
+- Schema `pharmacy` con `pharmacy.products` + `pharmacy.presentations`
+- Parser agrupa por sku, detecta `***`, extrae quantity, limpia nombres
+- Categorías normalizadas con unaccent + upper + trim
+- `import_catalog` RPC con bulk insert UNNEST (10s más rápido)
+- `search_catalog` reescrito para `pharmacy` con presentaciones en jsonb
+- `check_catalog` devuelve precio base + disponibilidad por presentación
+- `close_sale` valida contra presentación `is_base`
+- `/catalogo` renderiza productos agrupados con presentaciones anidadas
+- `catalog_items` se mantiene durante la transición (no eliminada)
+- Paso manual pendiente para deploy: Supabase hosted → Settings → API →
+  Exposed schemas → agregar `pharmacy` (sin este paso, `supabase.schema("pharmacy")`
+  falla en producción aunque `supabase/config.toml` ya lo tenga listado — ese
+  archivo solo aplica al stack local)
+- Estándar de nomenclatura en inglés para schemas por vertical documentado en CLAUDE.md
+
+**Fase 12** — Nuevas reglas de negocio del agente (flujo consultivo)
+- `check_catalog` ahora incluye `laboratory` en el resultado
+- `description` de `check_catalog` actualizada con reglas de divulgación
+- `system_prompt` actualizado en `agent_config` con flujo consultivo:
+  indagar concentración/laboratorio → mostrar opciones sin precio → dar
+  precio solo cuando el cliente elige o lo pide
+- NUNCA mostrar SKU al cliente (dato interno)
+- NUNCA mostrar estado de stock al cliente
+- Tono en español neutro latinoamericano (no voseo argentino)
+
 ### Fases pendientes
 
-**Fase 10** — Pulido, README, deploy en Vercel
+**Fase 13** — Deploy en producción + pruebas e2e (parcialmente hecho)
+
+**Fase 14** — Multi-tenant: `organization_id` en todas las tablas
+
+**Fase 15** — Multi-vertical: schemas `dentistry`, `aesthetics`
+
+**Fase 16** — Rediseño visual del dashboard
+
+**Fase 17** — Panel de onboarding de nuevos clientes
 
 ---
 
@@ -178,42 +238,45 @@ Campos adicionales agregados durante el desarrollo:
 
 ```
 CLAUDE.md                                    → reglas del proyecto (leer siempre primero)
-docs/prompt-implementacion.md               → plan completo de 10 fases
+docs/prompt-implementacion.md               → plan completo de fases
 lib/crypto.ts                               → AES-256-GCM encrypt/decrypt
 lib/logger.ts                               → log() compartido
 lib/utils/errors.ts                         → extractErrorMessage()
-lib/catalog/parse.ts                        → HEADER_MAP + parseCatalogRows
+lib/utils/catalog.ts                        → getBasePresentation() helper compartido
+lib/utils/format.ts                         → formatCurrency, formatTime centralizados
+lib/types/clarification.ts                  → ClarificationStatus union type
+lib/schemas/order-item.ts                   → orderItemSchema, purchaseEntrySchema (Zod)
+lib/catalog/parse.ts                        → HEADER_MAP + parseCatalogRows (agrupa por sku, detecta ***)
 lib/catalog/thresholds.ts                   → resolveThresholds/thresholdFor compartido
 lib/whatsapp/config.ts                      → getWhatsappConfig (lee y descifra de BD)
 lib/whatsapp/send.ts                        → sendWhatsappText (Graph API v25.0)
-lib/agent/tools.ts                          → check_catalog + request_human_clarification + close_sale
+lib/agent/tools.ts                          → check_catalog + request_human_clarification + close_sale + get_purchase_history
 lib/agent/index.ts                          → runAgent (generateText + tools + [CONSULTA ACTUAL])
 lib/agent/run-turn.ts                       → runAgentTurn (turno compartido webhook/dashboard)
-lib/repositories/                           → 7 repositories (queries centralizadas)
+lib/agent/sanitize.ts                       → sanitizeMessageContent (extraída para evitar ciclo)
+lib/repositories/                           → repositories (queries centralizadas)
+lib/repositories/contacts.repository.ts    → listContacts, getContactDetail, PurchaseEntry
 lib/supabase/server.ts                      → createClient con sesión (RLS aplica)
 lib/supabase/admin.ts                       → createAdminClient (service_role, solo webhook)
 app/api/webhooks/whatsapp/route.ts          → GET verificación + POST webhook completo
-app/api/catalog/upload/route.ts             → parseo Excel + upsert catalog_items
+app/api/catalog/upload/route.ts             → parseo Excel + import_catalog RPC
 app/(app)/layout.tsx                        → shell + ClarificationNotifier + OrderNotifier
 app/(app)/_components/clarification-notifier.tsx → Realtime clarificaciones
 app/(app)/_components/order-notifier.tsx    → Realtime pedidos
+app/(app)/_components/alert-banner.tsx      → AlertBanner reutilizable
 app/(app)/_components/notification-sound.ts → playTone() compartido
+app/(app)/dashboard/page.tsx                → KPIs reales
 app/(app)/conversaciones/[id]/page.tsx      → panel de clarificación
 app/(app)/conversaciones/actions.ts         → respondClarification Server Action
 app/(app)/pedidos/page.tsx                  → lista pedidos con filtros
 app/(app)/pedidos/actions.ts               → updateOrderStatusAction
-app/(app)/catalogo/page.tsx                → vista catálogo + badge stock bajo
+app/(app)/catalogo/page.tsx                → productos agrupados con presentaciones anidadas
+app/(app)/configuracion/page.tsx           → edición de agent_config
 app/(app)/integraciones/page.tsx           → URL webhook + form credenciales
 app/(app)/integraciones/actions.ts         → saveWhatsappConfig Server Action
-lib/agent/sanitize.ts                       → sanitizeMessageContent (extraída para evitar ciclo)
-lib/repositories/contacts.repository.ts    → listContacts, getContactDetail, PurchaseEntry
-app/(app)/conversaciones/_components/message-list.tsx
-app/(app)/conversaciones/_components/messages-realtime.tsx
-app/(app)/conversaciones/_components/bot-toggle.tsx
-app/(app)/conversaciones/_components/manual-message-input.tsx
 app/(app)/clientes/page.tsx                → lista de contactos con fidelización
 app/(app)/clientes/[id]/page.tsx           → detalle con historial de compras
-supabase/migrations/                        → 10+ migraciones aplicadas
+supabase/migrations/                        → 20+ migraciones aplicadas
 scripts/                                    → scripts de prueba (ignorados en .gitignore)
 ```
 
@@ -237,7 +300,7 @@ NEXT_PUBLIC_APP_URL=
 - **Claude Code**: Plan Mode con Opus (high effort) para planear, Sonnet (medium) para ejecutar, Sonnet (high) para code-review.
 - **Engram**: memoria persistente activa (requiere excepción en Smart App Control de Windows para `engram.exe`).
 - **Por fase**: plan → revisión aquí → aprobación → ejecución → code-review → fixes → commit.
-- **Ramas**: `master` recibe merges desde `SP_FECHA`. Rama activa: `SP_30062026`.
+- **Ramas**: `master` recibe merges desde `SP_FECHA`. Rama activa: `SP_17072026`.
 - **Code review**: `/code-review` con Sonnet high antes de cada commit.
 
 ---
@@ -258,78 +321,19 @@ NEXT_PUBLIC_APP_URL=
 | UPDATE atómico para purchase_history | Evita race condition en jsonb |
 | Precio cruzado con catalog_items en close_sale | No confiar en precio del modelo |
 | timezone America/Bogota en /pedidos | UTC vs Colombia (UTC-5) |
+| Schema pharmacy (no drogueria) | Estándar en inglés para schemas de verticales |
+| Bulk insert UNNEST en import_catalog | 10s más rápido que loop fila por fila |
+| Flujo consultivo en system_prompt | Requerimiento del cliente post-MVP |
+| SKU y stock como datos internos | Nunca se revelan al cliente |
 
 ---
 
-## Pendientes documentados para Fase 10
+## Próximos pasos sugeridos
 
-### Findings diferidos para Fase 10
-
-De Fase 7:
-- #6 MEDIUM — Duplicación de formatPrice/formatDate en /pedidos y /catalogo
-- #7 MEDIUM — OrderNotifier casi idéntico a ClarificationNotifier (código duplicado)
-- #8 MEDIUM — getOrders() sin paginar (trae toda la tabla orders)
-- #9 LOW — router.refresh() del OrderNotifier dispara en cualquier pestaña
-
-De Fase 8:
-- #3 PLAUSIBLE — Race condition TOCTOU en sendManualMessage (actions.ts:169)
-- #5 PLAUSIBLE — handleChange sin try/catch en network error (bot-toggle.tsx:20)
-- #9 PLAUSIBLE — run-turn.ts no actualiza last_message_at tras respuesta del bot
-- #10 PLAUSIBLE — update de last_message_at en sendManualMessage no loguea error
-
-De Fase 9:
-- #4 PLAUSIBLE — Cast sin validar en get_purchase_history (tools.ts:249)
-- #5 PLAUSIBLE — Cast sin validar en /clientes/[id]/page.tsx:31
-- #6 PLAUSIBLE — Sin límite de resultados en get_purchase_history (tools.ts:256)
-- #7 PLAUSIBLE — Restricción "solo si el cliente pregunta" solo en description
-- #8 PLAUSIBLE — Error de fetch indistinguible de lista vacía en /clientes
-
-### Otras tareas para Fase 10
-
-- Eliminar código marcado con `// TODO: eliminar antes de Fase 10`
-- Configurar timeout automático de clarificación (Vercel Cron)
-- Generar tipos de Supabase (`supabase gen types typescript`)
-- Verificar que no hay SKUs duplicados en BD antes de migración
-- Conectar número real de WhatsApp en Meta for Developers
-  - Nota: las pruebas end-to-end reales del webhook (mensaje real recibido →
-    agente responde por WhatsApp → guardado en BD) quedaron pendientes desde
-    Fase 5 por el mismo motivo — no hay número real conectado en dev, así que
-    no se pueden completar hasta resolver este punto.
-- Deploy en Vercel con variables de entorno de producción
-- README completo del proyecto
-- Code-review global de todo el proyecto
-
----
-
-## Fase 11 — Rediseño del catálogo: modelo productos + presentaciones
-
-Reemplaza la tabla plana `catalog_items` por `pharmacy.products` +
-`pharmacy.presentations` (nuevo schema `pharmacy`, nombrado en inglés —
-convención del proyecto desde esta fase, ver CLAUDE.md). El Excel de
-Droguería Turquesa repite el mismo `id_producto` en varias filas: una fila
-base (precio real) y filas `***` (presentaciones blister/unidad/caja, con
-la cantidad entre paréntesis en el nombre, `P.Venta = 0`). El parser ahora
-agrupa por sku en vez de quedarse con la última fila (que antes perdía el
-precio real cuando la variante aparecía después de la base).
-
-- `catalog_items` **no se eliminó** — queda durante la transición.
-- `organization_id` **diferido a Fase 14** (CLAUDE.md exige preguntar antes
-  de introducirlo; no se agregó todavía).
-- `close_sale` valida el precio contra la presentación `is_base` (único
-  precio real; las `***` traen 0).
-- Verificación previa sobre el Excel real (`export (5).xlsx`, 6748 filas,
-  458 productos con presentaciones múltiples): **0 casos** de un mismo
-  producto repitiendo `unit_type` con distinta cantidad — el índice único
-  `(product_id, unit_type)` en `pharmacy.presentations` es seguro sin
-  agregar `quantity`.
-- Limitación conocida y aceptada: `import_catalog` (RPC) hace upsert sin
-  poda — si una presentación deja de aparecer en un Excel más nuevo, la
-  fila vieja queda en BD (mismo comportamiento que tenía el upsert de
-  `catalog_items`).
-
-### Paso operativo pendiente para Fase 13 (deploy)
-
-En Supabase hosted, **Settings → API → Exposed schemas → agregar
-`pharmacy`**. Sin este paso manual, `supabase.schema("pharmacy")` falla en
-producción aunque `supabase/config.toml` ya lo tenga listado (ese archivo
-solo aplica al stack local).
+- Cerrar Fase 13: completar pruebas e2e reales del webhook (mensaje real
+  recibido → agente responde por WhatsApp → guardado en BD), pendiente desde
+  Fase 5 por no haber número real conectado en dev.
+- Confirmar que el paso manual de Fase 11 (exponer schema `pharmacy` en
+  Supabase hosted) se aplicó en el proyecto de producción.
+- Antes de encarar Fase 14 (multi-tenant): preguntar al usuario según lo
+  indicado en CLAUDE.md — no introducir `organization_id` sin confirmación.
