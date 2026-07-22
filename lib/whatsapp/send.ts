@@ -1,4 +1,4 @@
-const GRAPH_API_VERSION = "v25.0";
+export const GRAPH_API_VERSION = "v25.0";
 
 export async function sendWhatsappText({
   phoneNumberId,

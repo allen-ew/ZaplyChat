@@ -23,6 +23,11 @@ export type AgentHistoryMessage = {
   content: string | null;
 };
 
+export type AgentImageData = {
+  base64: string;
+  mimeType: string;
+};
+
 function hasPurchaseHistory(purchaseHistory: unknown): boolean {
   return Array.isArray(purchaseHistory) && purchaseHistory.length > 0;
 }
@@ -61,7 +66,8 @@ export type ResumeContext = {
 function toModelMessages(
   history: AgentHistoryMessage[],
   incomingMessage: string,
-  resumeContext?: ResumeContext
+  resumeContext?: ResumeContext,
+  imageData?: AgentImageData
 ): ModelMessage[] {
   const messages = history
     .map((m) => ({
@@ -81,10 +87,25 @@ function toModelMessages(
   // el historial ya trae este mismo contenido como último inbound, pero sin
   // esta marca el modelo a veces respondía al tema de un mensaje anterior en
   // vez del actual. Repetido a propósito, no es un bug.
-  messages.push({
-    role: "user",
-    content: `[CONSULTA ACTUAL]: ${sanitizeMessageContent(incomingMessage)}`,
-  });
+  if (imageData) {
+    // Anthropic recomienda imagen antes que texto en mensajes multimodales
+    // (mismo principio que poner contexto largo antes de la instrucción).
+    const captionText = incomingMessage
+      ? sanitizeMessageContent(incomingMessage)
+      : "(el cliente envió una imagen)";
+    messages.push({
+      role: "user",
+      content: [
+        { type: "image", image: imageData.base64, mediaType: imageData.mimeType },
+        { type: "text", text: `[CONSULTA ACTUAL]: ${captionText}` },
+      ],
+    });
+  } else {
+    messages.push({
+      role: "user",
+      content: `[CONSULTA ACTUAL]: ${sanitizeMessageContent(incomingMessage)}`,
+    });
+  }
 
   return messages;
 }
@@ -102,6 +123,7 @@ export async function runAgent({
   conversationId,
   incomingMessage,
   resumeContext,
+  imageData,
 }: {
   supabase: SupabaseClient;
   config: AgentConfig;
@@ -110,12 +132,13 @@ export async function runAgent({
   conversationId: string;
   incomingMessage: string;
   resumeContext?: ResumeContext;
+  imageData?: AgentImageData;
 }): Promise<RunAgentResult> {
   // El mensaje entrante ya quedó insertado en `messages` antes de llamar acá
   // (ver webhook y actions.ts), así que `history` siempre lo incluye: el
   // primer turno real de la conversación es length <= 1, no 0.
   const system = buildSystemPrompt(config, contact, history.length <= 1);
-  const messages = toModelMessages(history, incomingMessage, resumeContext);
+  const messages = toModelMessages(history, incomingMessage, resumeContext, imageData);
   const state: AgentToolsState = {
     clarificationRequested: false,
     catalogRefs: new Map(),

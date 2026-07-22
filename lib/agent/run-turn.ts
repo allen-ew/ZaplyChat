@@ -3,6 +3,7 @@ import {
   runAgent,
   type AgentContact,
   type AgentHistoryMessage,
+  type AgentImageData,
   type ResumeContext,
 } from "@/lib/agent";
 import { getWhatsappConfig } from "@/lib/whatsapp/config";
@@ -30,6 +31,7 @@ export async function runAgentTurn({
   contact,
   incomingMessage,
   resumeContext,
+  imageData,
   messageStart,
   resolvingClarificationId,
 }: {
@@ -39,6 +41,7 @@ export async function runAgentTurn({
   contact: AgentContact;
   incomingMessage: string;
   resumeContext?: ResumeContext;
+  imageData?: AgentImageData;
   messageStart?: number;
   resolvingClarificationId?: string;
 }): Promise<void> {
@@ -90,6 +93,7 @@ export async function runAgentTurn({
     conversationId,
     incomingMessage,
     resumeContext,
+    imageData,
   });
 
   const messageToSend = clarificationRequested ? agentConfig.wait_message : replyText;

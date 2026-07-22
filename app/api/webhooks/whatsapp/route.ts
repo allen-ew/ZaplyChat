@@ -1,8 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { after, type NextRequest, NextResponse } from "next/server";
-import { getWhatsappConfig } from "@/lib/whatsapp/config";
+import { getWhatsappConfig, type WhatsappConfig } from "@/lib/whatsapp/config";
+import { getMediaUrl, downloadMedia } from "@/lib/whatsapp/media";
+import { sendWhatsappText } from "@/lib/whatsapp/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runAgentTurn } from "@/lib/agent/run-turn";
+import type { AgentImageData } from "@/lib/agent";
 import { log } from "@/lib/logger";
 import { extractErrorMessage } from "@/lib/utils/errors";
 import { upsertContact } from "@/lib/repositories/contacts.repository";
@@ -104,7 +107,7 @@ export async function POST(request: NextRequest) {
 
   // Responder 200 de inmediato; el procesamiento sigue en background.
   after(async () => {
-    await processIncomingPayload(rawBody);
+    await processIncomingPayload(rawBody, config);
   });
 
   log("webhook_accepted", { latency_ms: Date.now() - start });
@@ -131,17 +134,19 @@ function isValidSignature(
   return timingSafeEqual(expected, received);
 }
 
-type WhatsappTextMessage = {
+type WhatsappMessage = {
   from: string;
   id: string;
+  type?: string;
   text?: { body?: string };
+  image?: { id?: string; mime_type?: string; caption?: string };
 };
 
-function extractMessages(rawBody: string): WhatsappTextMessage[] {
+function extractMessages(rawBody: string): WhatsappMessage[] {
   try {
     const payload = JSON.parse(rawBody);
     const entries = payload?.entry ?? [];
-    const messages: WhatsappTextMessage[] = [];
+    const messages: WhatsappMessage[] = [];
 
     for (const entry of entries) {
       for (const change of entry?.changes ?? []) {
@@ -159,7 +164,7 @@ function extractMessages(rawBody: string): WhatsappTextMessage[] {
   }
 }
 
-async function processIncomingPayload(rawBody: string) {
+async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
   const messages = extractMessages(rawBody);
   if (messages.length === 0) return;
 
@@ -180,6 +185,17 @@ async function processIncomingPayload(rawBody: string) {
 
       const conversationId = await resolveConversationId(supabase, contact.id);
 
+      const isImage = message.type === "image";
+      const content = isImage
+        ? message.image?.caption
+          ? `[imagen] ${message.image.caption}`
+          : "[imagen]"
+        : (message.text?.body ?? null);
+
+      if (message.type !== "text" && message.type !== "image") {
+        log("webhook_unsupported_type", { type: message.type, wa_message_id: message.id });
+      }
+
       // Con ignoreDuplicates, un reenvío de Meta del mismo wa_message_id
       // devuelve [] (sin fila) — no se invoca al agente para evitar
       // respuestas duplicadas.
@@ -188,7 +204,7 @@ async function processIncomingPayload(rawBody: string) {
         {
           conversationId,
           waMessageId: message.id,
-          content: message.text?.body ?? null,
+          content,
           raw: message,
         }
       );
@@ -203,17 +219,51 @@ async function processIncomingPayload(rawBody: string) {
       });
 
       const isNewMessage = (insertedMessages?.length ?? 0) > 0;
-      const messageText = message.text?.body;
 
-      if (isNewMessage && messageText) {
-        await maybeReplyWithAgent({
-          supabase,
-          conversationId,
-          contact,
-          to: message.from,
-          incomingMessage: messageText,
-          messageStart,
-        });
+      if (isNewMessage) {
+        let imageData: AgentImageData | undefined;
+        let incomingMessage = message.text?.body ?? "";
+
+        if (isImage && message.image?.id) {
+          try {
+            const { url, mimeType } = await getMediaUrl(message.image.id, config.accessToken);
+            const base64 = await downloadMedia(url, config.accessToken);
+            imageData = { base64, mimeType: message.image.mime_type ?? mimeType };
+            incomingMessage = message.image.caption ?? "";
+            log("webhook_image_downloaded", {
+              wa_message_id: message.id,
+              latency_ms: Date.now() - messageStart,
+            });
+          } catch (err) {
+            log("webhook_image_download_error", {
+              wa_message_id: message.id,
+              error: extractErrorMessage(err),
+            });
+
+            if (message.image.caption) {
+              incomingMessage = message.image.caption;
+            } else {
+              await sendWhatsappText({
+                phoneNumberId: config.phoneNumberId,
+                accessToken: config.accessToken,
+                to: message.from,
+                body: "No pude procesar la imagen. ¿Puedes describirla o reenviarla?",
+              });
+            }
+          }
+        }
+
+        if (incomingMessage || imageData) {
+          await maybeReplyWithAgent({
+            supabase,
+            conversationId,
+            contact,
+            to: message.from,
+            incomingMessage,
+            imageData,
+            messageStart,
+          });
+        }
       }
     } catch (err) {
       log("webhook_message_error", {
@@ -231,6 +281,7 @@ async function maybeReplyWithAgent({
   contact,
   to,
   incomingMessage,
+  imageData,
   messageStart,
 }: {
   supabase: ReturnType<typeof createAdminClient>;
@@ -238,6 +289,7 @@ async function maybeReplyWithAgent({
   contact: { id: string; purchase_history: unknown };
   to: string;
   incomingMessage: string;
+  imageData?: AgentImageData;
   messageStart: number;
 }) {
   const { data: conversation, error: conversationError } = await getConversationBotActive(
@@ -253,7 +305,15 @@ async function maybeReplyWithAgent({
     return;
   }
 
-  await runAgentTurn({ supabase, conversationId, to, contact, incomingMessage, messageStart });
+  await runAgentTurn({
+    supabase,
+    conversationId,
+    to,
+    contact,
+    incomingMessage,
+    imageData,
+    messageStart,
+  });
 }
 
 async function resolveConversationId(
