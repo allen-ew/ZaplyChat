@@ -66,7 +66,15 @@ export async function insertOutboundMessage(
 export async function getConversationMessages(supabase: SupabaseClient, conversationId: string) {
   return supabase
     .from("messages")
-    .select("id, direction, sender, content, created_at")
+    .select("id, direction, sender, content, media_url, created_at")
     .eq("conversation_id", conversationId)
     .order("created_at", { ascending: true });
+}
+
+export async function updateMessageMediaUrl(
+  supabase: SupabaseClient,
+  waMessageId: string,
+  mediaUrl: string
+) {
+  return supabase.from("messages").update({ media_url: mediaUrl }).eq("wa_message_id", waMessageId);
 }

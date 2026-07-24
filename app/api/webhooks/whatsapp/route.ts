@@ -1,7 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { after, type NextRequest, NextResponse } from "next/server";
+import { IMAGE_CONTENT_PREFIX } from "@/lib/constants";
 import { getWhatsappConfig, type WhatsappConfig } from "@/lib/whatsapp/config";
-import { getMediaUrl, downloadMedia } from "@/lib/whatsapp/media";
+import { getMediaUrl, downloadMedia, uploadMedia } from "@/lib/whatsapp/media";
 import { sendWhatsappText } from "@/lib/whatsapp/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runAgentTurn } from "@/lib/agent/run-turn";
@@ -9,7 +10,10 @@ import type { AgentImageData } from "@/lib/agent";
 import { log } from "@/lib/logger";
 import { extractErrorMessage } from "@/lib/utils/errors";
 import { upsertContact } from "@/lib/repositories/contacts.repository";
-import { upsertInboundMessage } from "@/lib/repositories/messages.repository";
+import {
+  upsertInboundMessage,
+  updateMessageMediaUrl,
+} from "@/lib/repositories/messages.repository";
 import {
   resolveConversation,
   getConversationBotActive,
@@ -164,6 +168,40 @@ function extractMessages(rawBody: string): WhatsappMessage[] {
   }
 }
 
+// Best-effort: persiste la imagen en Storage para verla en el dashboard.
+// Se dispara en paralelo con la respuesta del agente (ver Promise.allSettled
+// en processIncomingPayload) — si falla, solo se loguea, nunca interrumpe
+// el turno del agente (que ya tiene la imagen en base64).
+async function uploadImageBestEffort(
+  supabase: ReturnType<typeof createAdminClient>,
+  base64: string,
+  mimeType: string,
+  conversationId: string,
+  waMessageId: string,
+  messageStart: number
+): Promise<void> {
+  try {
+    const ext = mimeType.split(";")[0]?.split("/")[1] ?? "bin";
+    const objectPath = `${conversationId}/${randomUUID()}.${ext}`;
+    const storedPath = await uploadMedia(supabase, base64, mimeType, objectPath);
+    const { error: mediaUrlError } = await updateMessageMediaUrl(
+      supabase,
+      waMessageId,
+      storedPath
+    );
+    if (mediaUrlError) throw mediaUrlError;
+    log("webhook_media_uploaded", {
+      wa_message_id: waMessageId,
+      latency_ms: Date.now() - messageStart,
+    });
+  } catch (storageErr) {
+    log("webhook_media_upload_error", {
+      wa_message_id: waMessageId,
+      error: extractErrorMessage(storageErr),
+    });
+  }
+}
+
 async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
   const messages = extractMessages(rawBody);
   if (messages.length === 0) return;
@@ -188,8 +226,8 @@ async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
       const isImage = message.type === "image";
       const content = isImage
         ? message.image?.caption
-          ? `[imagen] ${message.image.caption}`
-          : "[imagen]"
+          ? `${IMAGE_CONTENT_PREFIX} ${message.image.caption}`
+          : IMAGE_CONTENT_PREFIX
         : (message.text?.body ?? null);
 
       if (message.type !== "text" && message.type !== "image") {
@@ -223,17 +261,30 @@ async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
       if (isNewMessage) {
         let imageData: AgentImageData | undefined;
         let incomingMessage = message.text?.body ?? "";
+        let mediaUploadPromise: Promise<void> | undefined;
 
         if (isImage && message.image?.id) {
           try {
             const { url, mimeType } = await getMediaUrl(message.image.id, config.accessToken);
             const base64 = await downloadMedia(url, config.accessToken);
-            imageData = { base64, mimeType: message.image.mime_type ?? mimeType };
+            const resolvedMime = message.image.mime_type ?? mimeType;
+            imageData = { base64, mimeType: resolvedMime };
             incomingMessage = message.image.caption ?? "";
             log("webhook_image_downloaded", {
               wa_message_id: message.id,
               latency_ms: Date.now() - messageStart,
             });
+
+            // No se espera acá: corre en paralelo con la respuesta del
+            // agente (ver Promise.allSettled más abajo).
+            mediaUploadPromise = uploadImageBestEffort(
+              supabase,
+              base64,
+              resolvedMime,
+              conversationId,
+              message.id,
+              messageStart
+            );
           } catch (err) {
             log("webhook_image_download_error", {
               wa_message_id: message.id,
@@ -254,7 +305,7 @@ async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
         }
 
         if (incomingMessage || imageData) {
-          await maybeReplyWithAgent({
+          const replyPromise = maybeReplyWithAgent({
             supabase,
             conversationId,
             contact,
@@ -263,6 +314,21 @@ async function processIncomingPayload(rawBody: string, config: WhatsappConfig) {
             imageData,
             messageStart,
           });
+
+          // La subida a Storage es best-effort (nunca lanza, ver
+          // uploadImageBestEffort) y no debe bloquear ni ser bloqueada por
+          // la respuesta del agente. allSettled corre ambas en paralelo;
+          // el error del agente, si lo hay, se vuelve a lanzar para que
+          // el catch exterior lo loguee como antes.
+          const [replyResult] = await Promise.allSettled([
+            replyPromise,
+            mediaUploadPromise ?? Promise.resolve(),
+          ]);
+          if (replyResult.status === "rejected") {
+            throw replyResult.reason;
+          }
+        } else if (mediaUploadPromise) {
+          await mediaUploadPromise;
         }
       }
     } catch (err) {

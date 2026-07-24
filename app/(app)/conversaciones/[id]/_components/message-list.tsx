@@ -1,10 +1,18 @@
 import { formatDateTime as formatTime } from "@/lib/utils/format";
+import { IMAGE_CONTENT_PREFIX } from "@/lib/constants";
+import { MessageMedia } from "./message-media";
+
+// Escapa los corchetes de IMAGE_CONTENT_PREFIX para usarlo como regex literal.
+const IMAGE_PREFIX_REGEX = new RegExp(
+  `^${IMAGE_CONTENT_PREFIX.replace(/[[\]]/g, "\\$&")}\\s?`
+);
 
 type Message = {
   id: string;
   direction: string;
   sender: string;
   content: string | null;
+  media_url: string | null;
   created_at: string;
 };
 
@@ -35,7 +43,11 @@ export function MessageList({ messages }: { messages: Message[] }) {
               Staff
             </span>
           )}
-          <p className="whitespace-pre-wrap">{message.content}</p>
+          {message.media_url && <MessageMedia path={message.media_url} />}
+          {(() => {
+            const text = message.content?.replace(IMAGE_PREFIX_REGEX, "") ?? "";
+            return text ? <p className="whitespace-pre-wrap">{text}</p> : null;
+          })()}
           <span className="text-right text-[10px] opacity-70">
             {formatTime(message.created_at)}
           </span>

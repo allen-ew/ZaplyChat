@@ -18,11 +18,23 @@ export function MessagesRealtime({ conversationId }: { conversationId: string })
     const supabase = createClient();
 
     const messagesChannel = supabase
-      .channel(`messages_inserts_${conversationId}`)
+      .channel(`messages_changes_${conversationId}`)
       .on(
         "postgres_changes",
         {
           event: "INSERT",
+          schema: "public",
+          table: "messages",
+          filter: `conversation_id=eq.${conversationId}`,
+        },
+        () => {
+          router.refresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
           schema: "public",
           table: "messages",
           filter: `conversation_id=eq.${conversationId}`,

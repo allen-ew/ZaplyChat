@@ -1,6 +1,8 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { GRAPH_API_VERSION } from "@/lib/whatsapp/send";
 
 const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
+const MEDIA_BUCKET = "media";
 
 export async function getMediaUrl(
   mediaId: string,
@@ -47,4 +49,29 @@ export async function downloadMedia(url: string, accessToken: string): Promise<s
   }
 
   return Buffer.from(buffer).toString("base64");
+}
+
+/**
+ * Sube un binario (base64) al bucket privado de Storage y devuelve el path del
+ * objeto dentro del bucket. Se usa con el cliente admin (service_role) desde el
+ * webhook: la subida bypasea RLS de Storage. La lectura posterior sí pasa por
+ * RLS (ver /api/media/[...path]).
+ */
+export async function uploadMedia(
+  supabase: SupabaseClient,
+  base64: string,
+  mimeType: string,
+  fileName: string
+): Promise<string> {
+  const buffer = Buffer.from(base64, "base64");
+
+  const { data, error } = await supabase.storage
+    .from(MEDIA_BUCKET)
+    .upload(fileName, buffer, { contentType: mimeType, upsert: false });
+
+  if (error) {
+    throw error;
+  }
+
+  return data.path;
 }
