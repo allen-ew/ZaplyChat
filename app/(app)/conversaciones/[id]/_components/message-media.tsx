@@ -28,7 +28,13 @@ export function MessageMedia({ path }: { path: string }) {
     return <span className="text-xs opacity-70">Cargando imagen…</span>;
   }
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src={signedUrl} alt="Imagen del cliente" className="max-w-full rounded-lg" />
+    <a href={signedUrl} target="_blank" rel="noopener noreferrer">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={signedUrl}
+        alt="Imagen del cliente"
+        className="max-w-[320px] cursor-pointer rounded-lg"
+      />
+    </a>
   );
 }
