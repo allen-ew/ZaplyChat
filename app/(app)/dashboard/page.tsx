@@ -8,6 +8,7 @@ import { countOrdersSince, countOrdersByStatus } from "@/lib/repositories/orders
 import { log } from "@/lib/logger";
 import { formatDateTime } from "@/lib/utils/format";
 import AlertBanner from "../_components/alert-banner";
+import { DashboardRealtime } from "./_components/dashboard-realtime";
 
 const KPI_WINDOW_DAYS = 30;
 const RECENT_CONVERSATIONS_LIMIT = 5;
@@ -56,6 +57,8 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      <DashboardRealtime />
+
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Dashboard</h1>
         <p className="mt-1 text-sm text-slate-500">Resumen general del negocio.</p>
